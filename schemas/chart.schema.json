@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "48 kHz four-lane chart",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "artist", "bpm", "duration", "notes"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 96 },
+    "artist": { "type": "string", "maxLength": 96 },
+    "bpm": { "type": "integer", "minimum": 30, "maximum": 300 },
+    "duration": { "type": "integer", "minimum": 48000, "maximum": 86400000 },
+    "notes": {
+      "type": "array", "minItems": 1, "maxItems": 100000,
+      "description": "Sorted by sample. Unique sample and lane pairs. Leave 4800 samples at the end.",
+      "items": {
+        "type": "array", "minItems": 2, "maxItems": 2,
+        "prefixItems": [
+          { "type": "integer", "minimum": 0, "maximum": 86395200 },
+          { "type": "integer", "minimum": 0, "maximum": 3 }
+        ]
+      }
+    }
+  }
+}

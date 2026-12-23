@@ -1,0 +1,25 @@
+[package]
+name = "lan-rooms"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib","staticlib"]
+
+[package.metadata.relay]
+title = "LAN Rooms"
+only_2d = true
+network = true
+test_trace = "replays/rooms.json"
+
+[dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["host"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }
+
+[features]
+default = []
+stage = ["engine/3d"]
+spatial = ["engine/spatial"]
+rhythm = []

@@ -1,0 +1,16 @@
+{
+    "version":1,"seed":42,"ticks":180,
+    "events":[
+        {"sample":24800,"action":"confirm"},
+        {"sample":25600,"action":"confirm","down":false},
+        {"sample":97600,"action":"back"},
+        {"sample":98400,"action":"back","down":false},
+        {"sample":116000,"action":"lane3"},
+        {"sample":116800,"action":"lane3","down":false}
+    ],
+    "checks":[
+        {"tick":10,"expect":{"rooms":1,"hosting":false}},
+        {"tick":110,"expect":{"peers":1,"replies":1,"hosting":false}},
+        {"tick":160,"expect":{"hosting":true}}
+    ]
+}

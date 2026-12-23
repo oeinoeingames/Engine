@@ -1,0 +1,8 @@
+[package]
+name = "audio"
+edition.workspace = true
+version.workspace = true
+
+[features]
+default = ["spatial"]
+spatial = []

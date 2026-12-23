@@ -1,0 +1,32 @@
+[package]
+name = "engine-cli"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "engine"
+path = "src/main.rs"
+
+[features]
+spatial = ["engine/spatial", "game/spatial"]
+default = ["spatial", "3d", "host"]
+3d = ["engine/3d", "game/3d", "dep:image","dep:gltf","dep:half"]
+host = ["engine/host", "game/host"]
+
+[dependencies]
+engine = { path = "../engine", default-features = false, features = ["std","testing"] }
+game = { path = "../game", default-features = false, features = ["std"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+png = "0.18"
+gltf = { optional=true,version = "1.4", default-features = false, features = ["utils","names","KHR_materials_emissive_strength","KHR_texture_transform","extras","extensions"] }
+base64 = "0.22"
+hound = "3.5"
+
+tempfile = "3"
+jpeg-encoder = "0.6"
+image = { optional=true,version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr", "tga", "bmp", "webp"] }
+half = {optional=true,version="2.7"}

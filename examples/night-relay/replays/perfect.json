@@ -1,0 +1,430 @@
+{
+  "version": 1,
+  "seed": 42,
+  "duration": 1776000,
+  "events": [
+    {
+      "sample": 0,
+      "action": "confirm"
+    },
+    {
+      "sample": 24000,
+      "action": "confirm"
+    },
+    {
+      "sample": 120000,
+      "action": "lane0"
+    },
+    {
+      "sample": 144000,
+      "action": "lane1"
+    },
+    {
+      "sample": 168000,
+      "action": "lane2"
+    },
+    {
+      "sample": 192000,
+      "action": "lane3"
+    },
+    {
+      "sample": 216000,
+      "action": "lane3"
+    },
+    {
+      "sample": 240000,
+      "action": "lane2"
+    },
+    {
+      "sample": 264000,
+      "action": "lane1"
+    },
+    {
+      "sample": 276000,
+      "action": "lane2"
+    },
+    {
+      "sample": 288000,
+      "action": "lane0"
+    },
+    {
+      "sample": 312000,
+      "action": "lane0"
+    },
+    {
+      "sample": 336000,
+      "action": "lane1"
+    },
+    {
+      "sample": 360000,
+      "action": "lane2"
+    },
+    {
+      "sample": 384000,
+      "action": "lane3"
+    },
+    {
+      "sample": 408000,
+      "action": "lane3"
+    },
+    {
+      "sample": 432000,
+      "action": "lane2"
+    },
+    {
+      "sample": 456000,
+      "action": "lane1"
+    },
+    {
+      "sample": 468000,
+      "action": "lane2"
+    },
+    {
+      "sample": 480000,
+      "action": "lane0"
+    },
+    {
+      "sample": 504000,
+      "action": "lane0"
+    },
+    {
+      "sample": 516000,
+      "action": "lane1"
+    },
+    {
+      "sample": 528000,
+      "action": "lane2"
+    },
+    {
+      "sample": 552000,
+      "action": "lane3"
+    },
+    {
+      "sample": 564000,
+      "action": "lane2"
+    },
+    {
+      "sample": 576000,
+      "action": "lane1"
+    },
+    {
+      "sample": 600000,
+      "action": "lane0"
+    },
+    {
+      "sample": 624000,
+      "action": "lane1"
+    },
+    {
+      "sample": 624000,
+      "action": "lane3"
+    },
+    {
+      "sample": 648000,
+      "action": "lane2"
+    },
+    {
+      "sample": 660000,
+      "action": "lane1"
+    },
+    {
+      "sample": 672000,
+      "action": "lane0"
+    },
+    {
+      "sample": 696000,
+      "action": "lane0"
+    },
+    {
+      "sample": 708000,
+      "action": "lane1"
+    },
+    {
+      "sample": 720000,
+      "action": "lane2"
+    },
+    {
+      "sample": 744000,
+      "action": "lane3"
+    },
+    {
+      "sample": 756000,
+      "action": "lane2"
+    },
+    {
+      "sample": 768000,
+      "action": "lane1"
+    },
+    {
+      "sample": 792000,
+      "action": "lane0"
+    },
+    {
+      "sample": 816000,
+      "action": "lane1"
+    },
+    {
+      "sample": 816000,
+      "action": "lane3"
+    },
+    {
+      "sample": 840000,
+      "action": "lane2"
+    },
+    {
+      "sample": 852000,
+      "action": "lane1"
+    },
+    {
+      "sample": 864000,
+      "action": "lane0"
+    },
+    {
+      "sample": 888000,
+      "action": "lane0"
+    },
+    {
+      "sample": 900000,
+      "action": "lane1"
+    },
+    {
+      "sample": 912000,
+      "action": "lane2"
+    },
+    {
+      "sample": 924000,
+      "action": "lane3"
+    },
+    {
+      "sample": 936000,
+      "action": "lane2"
+    },
+    {
+      "sample": 948000,
+      "action": "lane1"
+    },
+    {
+      "sample": 960000,
+      "action": "lane0"
+    },
+    {
+      "sample": 984000,
+      "action": "lane3"
+    },
+    {
+      "sample": 996000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1008000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1020000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1032000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1044000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1056000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1080000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1092000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1104000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1116000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1128000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1140000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1152000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1176000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1188000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1200000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1212000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1224000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1236000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1248000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1272000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1272000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1296000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1308000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1320000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1320000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1344000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1356000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1368000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1368000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1392000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1416000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1416000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1440000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1464000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1464000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1488000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1500000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1512000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1512000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1536000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1548000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1560000,
+      "action": "lane1"
+    },
+    {
+      "sample": 1560000,
+      "action": "lane2"
+    },
+    {
+      "sample": 1584000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1608000,
+      "action": "lane0"
+    },
+    {
+      "sample": 1608000,
+      "action": "lane3"
+    },
+    {
+      "sample": 1632000,
+      "action": "lane3"
+    }
+  ],
+  "checks": [
+    {
+      "sample": 0,
+      "screen": "select"
+    },
+    {
+      "sample": 24000,
+      "screen": "playing"
+    },
+    {
+      "sample": 120000,
+      "score": 1000,
+      "combo": 1
+    },
+    {
+      "sample": 1752000,
+      "screen": "results",
+      "score": 98000,
+      "perfect": 98,
+      "miss": 0,
+      "best": 98000
+    }
+  ]
+}

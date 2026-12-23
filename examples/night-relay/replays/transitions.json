@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "seed": 42,
+  "duration": 288000,
+  "events": [
+    { "sample": 0, "action": "confirm" },
+    { "sample": 24000, "action": "confirm" },
+    { "sample": 48000, "action": "toggle_stage" },
+    { "sample": 72000, "action": "pause" },
+    { "sample": 96000, "action": "toggle_wall" },
+    { "sample": 120000, "action": "pause" },
+    { "sample": 144000, "action": "toggle_stage" },
+    { "sample": 168000, "action": "lane0" },
+    { "sample": 192000, "action": "toggle_stage" },
+    { "sample": 216000, "action": "suspend" },
+    { "sample": 240000, "action": "resume" },
+    { "sample": 264000, "action": "toggle_stage" },
+    { "sample": 288000, "action": "back" }
+  ],
+  "checks": [
+    { "sample": 48000, "render": "3d", "screen": "playing" },
+    { "sample": 96000, "screen": "paused", "wall": true, "song_sample": 48000 },
+    { "sample": 144000, "render": "2d", "song_sample": 72000 },
+    { "sample": 168000, "perfect": 1, "max_combo": 1 },
+    { "sample": 216000, "screen": "paused", "render": "3d", "song_sample": 144000 },
+    { "sample": 240000, "screen": "playing", "song_sample": 144000 },
+    { "sample": 288000, "screen": "select", "render": "2d" }
+  ]
+}

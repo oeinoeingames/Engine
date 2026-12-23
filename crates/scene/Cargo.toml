@@ -1,0 +1,9 @@
+[package]
+name = "scene"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+libm = "0.2"
+serde = { version="1", default-features=false, features=["derive","alloc"] }
+postcard = {version="1",default-features=false,features=["alloc"]}

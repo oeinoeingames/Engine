@@ -1,0 +1,24 @@
+[package]
+name = "signal-run"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["host"] }
+
+[package.metadata.relay]
+title = "Signal Run"
+only_2d = true
+test_trace = "replays/basic.json"
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }
+
+[features]
+default = []
+stage = ["engine/3d"]
+spatial = ["engine/spatial"]
+rhythm = []

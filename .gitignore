@@ -1,0 +1,17 @@
+/target/
+/dist/
+/.local/
+.DS_Store
+zig-out/
+.zig-cache/
+*.dSYM/
+*.o
+*.a
+*.nro
+*.nacp
+*.elf
+*.map
+__pycache__/
+
+# Local agent run history
+/.workflow/

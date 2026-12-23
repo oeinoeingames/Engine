@@ -1,0 +1,20 @@
+[package]
+name = "game"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[features]
+spatial = ["engine/spatial"]
+default = ["spatial", "std", "3d"]
+std = ["engine/std"]
+3d = ["engine/3d"]
+host = ["engine/host"]
+
+[dependencies]
+engine = { path = "../engine", default-features = false, features = ["frame-dump"] }
+libm = "0.2"
+serde = { version = "1", default-features = false, features = ["derive","alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }

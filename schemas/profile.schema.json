@@ -1,0 +1,357 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Relay frame profile v1",
+  "type": "object",
+  "required": [
+    "version",
+    "title",
+    "platform",
+    "backend",
+    "build",
+    "mode",
+    "audio",
+    "view",
+    "frame_hz",
+    "budget_mib",
+    "gpu_split",
+    "total_frames",
+    "samples"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "platform": {
+      "type": "string"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "build": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "audio": {
+      "type": "string"
+    },
+    "view": {
+      "type": "string"
+    },
+    "hdr": {
+      "type": "string"
+    },
+    "output": {
+      "type": "string"
+    },
+    "frame_hz": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "budget_mib": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "gpu_split": {
+      "type": "boolean"
+    },
+    "total_frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "audio_underruns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "input_drops": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "warmup": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "process_peak_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "output_switches": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "exposure_ev": {
+      "type": "number",
+      "minimum": -16,
+      "maximum": 16
+    },
+    "hdr_headroom": {
+      "type": [
+        "null",
+        "number"
+      ],
+      "minimum": 1,
+      "maximum": 64
+    },
+    "output_headroom": {
+      "type": [
+        "null",
+        "number"
+      ],
+      "minimum": 1
+    },
+    "workload": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "inspection_frame": {
+      "type": [
+        "null",
+        "integer"
+      ],
+      "minimum": 0
+    },
+    "dump_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "samples": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/sample"
+      },
+      "minItems": 1
+    },
+    "details": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/detail"
+      }
+    },
+    "markers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "frame",
+          "name",
+          "start_ns",
+          "duration_ns"
+        ],
+        "properties": {
+          "frame": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "start_ns": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duration_ns": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "uint": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sample": {
+      "type": "object",
+      "properties": {
+        "start_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "interval_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "cpu_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "wait_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "update_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "upload_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "encode_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "present_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "audio_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "audio_calls": {
+          "$ref": "#/$defs/uint"
+        },
+        "audio_max_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "audio_frames": {
+          "$ref": "#/$defs/uint"
+        },
+        "gpu_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "shadow_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "world_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "overlay_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "process_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "heap_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "gpu_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "upload_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "vertices": {
+          "$ref": "#/$defs/uint"
+        },
+        "draws": {
+          "$ref": "#/$defs/uint"
+        },
+        "render_width": {
+          "$ref": "#/$defs/uint"
+        },
+        "render_height": {
+          "$ref": "#/$defs/uint"
+        }
+      },
+      "required": [
+        "start_ns",
+        "interval_ns",
+        "cpu_ns",
+        "wait_ns",
+        "update_ns",
+        "upload_ns",
+        "encode_ns",
+        "present_ns",
+        "audio_ns",
+        "audio_calls",
+        "audio_max_ns",
+        "audio_frames",
+        "gpu_ns",
+        "shadow_ns",
+        "world_ns",
+        "overlay_ns",
+        "process_bytes",
+        "heap_bytes",
+        "gpu_bytes",
+        "upload_bytes",
+        "vertices",
+        "draws",
+        "render_width",
+        "render_height"
+      ]
+    },
+    "detail": {
+      "type": "object",
+      "properties": {
+        "sample": {
+          "$ref": "#/$defs/uint"
+        },
+        "tick": {
+          "$ref": "#/$defs/uint"
+        },
+        "simulation_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "stream_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "resources_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "scene_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "ui_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "substep_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "snapshot_ns": {
+          "$ref": "#/$defs/uint"
+        },
+        "view_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "scene_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "vertex_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "map_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "environment_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "model_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "audio_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "cache_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "cache_limit": {
+          "$ref": "#/$defs/uint"
+        },
+        "evictions": {
+          "$ref": "#/$defs/uint"
+        },
+        "allocations": {
+          "$ref": "#/$defs/uint"
+        },
+        "allocated_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "freed_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "rust_live_bytes": {
+          "$ref": "#/$defs/uint"
+        },
+        "ui_commands": {
+          "$ref": "#/$defs/uint"
+        }
+      }
+    }
+  }
+}

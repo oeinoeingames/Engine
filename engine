@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keep the caller's directory so the CLI can discover their engine.toml.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Record comparable timings when the caller requests developer tools.
+for option do
+    case "$option" in
+        --profile|--profile=*|profile|analyze|compare|dump|model)
+            exec cargo run --release --quiet --locked --manifest-path "$root/Cargo.toml" --package engine-cli -- "$@" ;;
+    esac
+done
+exec cargo run --quiet --locked --manifest-path "$root/Cargo.toml" --package engine-cli -- "$@"

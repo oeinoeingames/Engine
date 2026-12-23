@@ -1,0 +1,17 @@
+version = 1
+title = "Night Relay"
+render = "2d"
+audio = "rhythm"
+chart = "assets/chart.json"
+# Optional hard cap. Omit for automatic desktop sizing and the Switch heap limit.
+# budget_mib = 2048
+offset_samples = 0
+volume = 0.75
+
+# Optional project-relative files. The default song and art are synthesized in the game.
+# [assets]
+# background = "assets/sky.png"
+# music = "assets/song.wav"
+# model = "assets/prop.glb"
+# albedo = "assets/color-roughness.png"
+# normal = "assets/normal-metallic.png"

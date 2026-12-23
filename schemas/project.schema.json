@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Night Relay project (engine.toml)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "title",
+    "render",
+    "audio",
+    "chart"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "description": "At most 96 UTF-8 bytes"
+    },
+    "render": {
+      "enum": [
+        "2d",
+        "3d"
+      ]
+    },
+    "audio": {
+      "enum": [
+        "basic",
+        "rhythm",
+        "spatial"
+      ]
+    },
+    "chart": {
+      "$ref": "#/$defs/path"
+    },
+    "budget_mib": {
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 65536,
+      "description": "Optional hard limit in MiB. Omit for adaptive desktop sizing or a Switch ceiling of 2048 MiB subject to the actual heap."
+    },
+    "offset_samples": {
+      "type": "integer",
+      "minimum": -24000,
+      "maximum": 24000,
+      "default": 0
+    },
+    "volume": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.75
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/path",
+          "description": "2D PNG"
+        },
+        "music": {
+          "$ref": "#/$defs/path",
+          "description": "Mono or stereo WAV"
+        },
+        "model": {
+          "$ref": "#/$defs/path",
+          "description": "Blender-exported .glb, .gltf or .obj with optional .mtl and textures"
+        },
+        "albedo": {
+          "$ref": "#/$defs/path",
+          "description": "RGBA PNG with sRGB color and linear roughness"
+        },
+        "normal": {
+          "$ref": "#/$defs/path",
+          "description": "RGBA PNG with tangent-space normal and metallic factor"
+        },
+        "environment": {
+          "$ref": "#/$defs/path",
+          "description": "2:1 equirectangular HDR, EXR, PNG or JPEG lighting environment"
+        },
+        "environment_intensity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 256,
+          "default": 1
+        },
+        "environment_yaw_degrees": {
+          "type": "number",
+          "default": 0
+        },
+        "environment_resolution": {
+          "enum": [
+            32,
+            64,
+            128,
+            256,
+            512,
+            1024
+          ],
+          "default": 128,
+          "description": "Base level height. Switch builds cap this at 256."
+        }
+      },
+      "dependentRequired": {
+        "albedo": [
+          "normal"
+        ],
+        "normal": [
+          "albedo"
+        ],
+        "environment_intensity": [
+          "environment"
+        ],
+        "environment_yaw_degrees": [
+          "environment"
+        ],
+        "environment_resolution": [
+          "environment"
+        ]
+      }
+    },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hdr": {
+          "enum": [
+            "sdr",
+            "auto",
+            "on"
+          ],
+          "default": "auto"
+        },
+        "exposure_ev": {
+          "type": "number",
+          "minimum": -16,
+          "maximum": 16,
+          "default": 0
+        },
+        "view": {
+          "enum": [
+            "lit",
+            "albedo",
+            "normal",
+            "roughness",
+            "metallic",
+            "uv",
+            "depth",
+            "shadow",
+            "reflection",
+            "emission",
+            "occlusion"
+          ],
+          "default": "lit"
+        }
+      }
+    },
+    "animation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Defaults to the first available clip"
+        },
+        "speed": {
+          "type": "number",
+          "minimum": -128,
+          "maximum": 128,
+          "default": 1
+        },
+        "repeat": {
+          "enum": [
+            "once",
+            "loop",
+            "ping_pong"
+          ],
+          "default": "loop"
+        },
+        "start_seconds": {
+          "type": "number",
+          "minimum": -86400,
+          "maximum": 86400,
+          "default": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File inside the project directory"
+    }
+  },
+  "dependentSchemas": {
+    "animation": {
+      "required": [
+        "assets"
+      ],
+      "properties": {
+        "assets": {
+          "required": [
+            "model"
+          ]
+        }
+      }
+    }
+  }
+}

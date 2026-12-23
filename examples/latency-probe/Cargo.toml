@@ -1,0 +1,14 @@
+[package]
+name = "latency-probe"
+version = "0.1.0"
+edition = "2021"
+
+[package.metadata.relay]
+title = "Latency Probe"
+only_2d = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["host"] }

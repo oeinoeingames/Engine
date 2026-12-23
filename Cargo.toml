@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/engine-cli", "crates/game", "crates/scene", "crates/audio", "examples/signal-run", "examples/latency-probe", "examples/lan-rooms", "examples/observatory"]
+default-members = ["crates/engine-cli"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

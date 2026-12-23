@@ -1,0 +1,494 @@
+const std = @import("std");
+const root = @import("root");
+const with_spatial = if (@hasDecl(root, "enable_spatial")) root.enable_spatial else true;
+
+const music_capacity: u32 = 8192;
+const command_capacity: u32 = 256;
+const voice_capacity: u32 = 64;
+const clip_capacity: u32 = 32;
+const emitter_capacity: u32 = if (with_spatial) 16 else 0;
+
+const Bus = enum(u32) { music, effects, spatial };
+const CommandKind = enum(u32) {
+    schedule,
+    finish_music,
+    set_spatial,
+    set_bus,
+    set_volume,
+    set_muted,
+    set_paused,
+    reset,
+    start_music,
+};
+
+const Command = extern struct {
+    kind: CommandKind,
+    clip: u32 = 0,
+    bus: Bus = .music,
+    value: u32 = 0,
+    sample: u64 = 0,
+    gain: f32 = 0,
+    pan: f32 = 0,
+    distance: f32 = 0,
+    occlusion: f32 = 0,
+};
+
+const Stereo = struct {
+    left: f32 = 0,
+    right: f32 = 0,
+};
+
+const StreamFrame = struct {
+    pcm: Stereo,
+    sample: u64,
+    generation: u32,
+};
+
+const Clip = struct {
+    pcm: [*]const f32,
+    frames: usize,
+};
+
+const Voice = struct {
+    active: bool,
+    bus: Bus,
+    clip: u32,
+    start: u64,
+    frame: usize,
+    gain: f32,
+    pan: f32,
+    low_pass: Stereo,
+    emitter: u32,
+};
+
+const BusMix = struct { gain: f32 = 1, pan: f32 = 0 };
+
+const SpatialMix = struct {
+    gain: f32 = 1,
+    pan: f32 = 0,
+    coefficient: f32 = 1,
+
+    fn approach(current: *SpatialMix, target: SpatialMix) void {
+        // A 5 ms time constant at 48 kHz.
+        const smoothing = 0.00416;
+        current.gain += (target.gain - current.gain) * smoothing;
+        current.pan += (target.pan - current.pan) * smoothing;
+        current.coefficient += (target.coefficient - current.coefficient) * smoothing;
+    }
+};
+
+const Playback = extern struct {
+    sample: u64,
+    playback_ns: u64,
+    next_sample: u64,
+    paused: u32,
+    generation: u32,
+};
+
+const State = struct {
+    profile: u32,
+    clips: [clip_capacity]Clip,
+    clip_count: u32,
+
+    commands: [command_capacity]Command,
+    command_read: u32 align(64),
+    command_write: u32 align(64),
+
+    stream: [music_capacity]StreamFrame,
+    stream_read: u32 align(64),
+    stream_write: u32 align(64),
+
+    // Written only by the producer.
+    voices_admitted: u32,
+    producer_sample: u64,
+    producer_generation: u32,
+    producer_music_started: bool,
+    producer_music_finished: bool,
+
+    // Written only by the renderer.
+    voices_released: u32 align(64),
+    voices: [voice_capacity]Voice,
+    buses: [3]BusMix,
+    target_spatial: [emitter_capacity]SpatialMix,
+    spatial: [emitter_capacity]SpatialMix,
+    moving_emitters: u32,
+    volume: f32,
+    muted: bool,
+    paused: bool,
+    generation: u32,
+    sample: u64,
+    music_expected: bool,
+    music_end: u64,
+
+    // Atomics publish a coherent anchor without a lock on the audio thread.
+    sequence: u64 align(64),
+    playback: Playback,
+    underruns: u64,
+};
+
+export fn engine_audio_size() usize {
+    return @sizeOf(State);
+}
+
+export fn engine_audio_alignment() usize {
+    return @alignOf(State);
+}
+
+// The caller supplies aligned zeroed state. The active flags and lengths guard all
+// storage that is initialized on first use, including clip pointers.
+export fn engine_audio_init(state: *State, profile: u32) void {
+    state.profile = profile;
+    state.buses = @splat(.{});
+    state.target_spatial = @splat(.{});
+    state.spatial = @splat(.{});
+    state.volume = 1;
+    state.music_end = std.math.maxInt(u64);
+}
+
+export fn engine_audio_register(state: *State, pcm: [*]const f32, frames: usize) u32 {
+    const id = state.clip_count;
+    if (id >= clip_capacity) return std.math.maxInt(u32);
+    state.clips[id] = .{ .pcm = pcm, .frames = frames };
+    state.clip_count += 1;
+    return id;
+}
+
+fn commandSlot(state: *const State) ?u32 {
+    const write = @atomicLoad(u32, &state.command_write, .monotonic);
+    const read = @atomicLoad(u32, &state.command_read, .acquire);
+    return if (write -% read < command_capacity) write else null;
+}
+
+fn enqueue(state: *State, slot: u32, command: Command) void {
+    state.commands[slot % command_capacity] = command;
+    @atomicStore(u32, &state.command_write, slot +% 1, .release);
+}
+
+export fn engine_audio_command(state: *State, input: *const Command) u32 {
+    var command = input.*;
+    if (command.kind == .finish_music and state.producer_music_finished) return 1;
+    const slot = commandSlot(state) orelse return 0;
+    switch (command.kind) {
+        .schedule => {
+            if (command.clip >= state.clip_count) return 0;
+            if (command.bus == .spatial and (!with_spatial or state.profile != 1 or command.value >= emitter_capacity)) return 0;
+            const released = @atomicLoad(u32, &state.voices_released, .acquire);
+            if (state.voices_admitted -% released >= voice_capacity) return 0;
+            state.voices_admitted +%= 1;
+        },
+        .finish_music => {
+            command.sample = state.producer_sample;
+            state.producer_music_finished = true;
+        },
+        .set_spatial => {
+            if (!with_spatial or state.profile != 1 or command.value >= emitter_capacity) return 0;
+        },
+        .reset => {
+            command.sample = @atomicLoad(u32, &state.stream_write, .monotonic);
+            state.producer_sample = command.value;
+            state.producer_generation +%= 1;
+            state.producer_music_started = false;
+            state.producer_music_finished = false;
+        },
+        else => {},
+    }
+    enqueue(state, slot, command);
+    return 1;
+}
+
+fn normalized(value: f32) f32 {
+    return if (std.math.isFinite(value)) std.math.clamp(value, -1, 1) else 0;
+}
+
+export fn engine_audio_write_music(state: *State, pcm: [*]const f32, frames: usize) usize {
+    if (frames == 0 or state.producer_music_finished) return 0;
+
+    const write = @atomicLoad(u32, &state.stream_write, .monotonic);
+    const read = @atomicLoad(u32, &state.stream_read, .acquire);
+    const count: u32 = @intCast(@min(frames, music_capacity - (write -% read)));
+    if (count == 0) return 0;
+
+    const first_write = !state.producer_music_started;
+    const slot = if (first_write) commandSlot(state) orelse return 0 else 0;
+    for (0..count) |i| {
+        state.stream[(write +% @as(u32, @intCast(i))) % music_capacity] = .{
+            .sample = state.producer_sample +| i,
+            .generation = state.producer_generation,
+            .pcm = .{
+                .left = normalized(pcm[2 * i]),
+                .right = normalized(pcm[2 * i + 1]),
+            },
+        };
+    }
+    state.producer_sample +|= count;
+    @atomicStore(u32, &state.stream_write, write +% count, .release);
+    if (first_write) {
+        state.producer_music_started = true;
+        enqueue(state, slot, .{ .kind = .start_music });
+    }
+    return count;
+}
+
+fn consumeCommands(state: *State, music_read: *u32, voices_released: *u32) void {
+    var read = @atomicLoad(u32, &state.command_read, .monotonic);
+    const write = @atomicLoad(u32, &state.command_write, .acquire);
+    while (read != write) : (read +%= 1) {
+        const command = state.commands[read % command_capacity];
+        switch (command.kind) {
+            .schedule => {
+                // The producer reserves each voice before it publishes the command.
+                for (&state.voices) |*voice| {
+                    if (voice.active) continue;
+                    voice.* = .{
+                        .active = true,
+                        .bus = command.bus,
+                        .clip = command.clip,
+                        .start = command.sample,
+                        .frame = 0,
+                        .gain = command.gain,
+                        .pan = command.pan,
+                        .low_pass = .{},
+                        .emitter = command.value,
+                    };
+                    break;
+                } else unreachable;
+            },
+            .start_music => state.music_expected = true,
+            .finish_music => state.music_end = command.sample,
+            .set_spatial => {
+                if (!with_spatial) continue;
+                state.moving_emitters |= @as(u32, 1) << @intCast(command.value);
+                state.target_spatial[command.value] = .{
+                    .gain = (1 - 0.8 * command.occlusion) / (1 + command.distance),
+                    .pan = command.pan,
+                    .coefficient = 1 - 0.975 * command.occlusion,
+                };
+            },
+            .set_bus => {
+                state.buses[@backingInt(command.bus)] = .{ .gain = command.gain, .pan = command.pan };
+            },
+            .set_volume => state.volume = command.gain,
+            .set_muted => state.muted = command.value != 0,
+            .set_paused => state.paused = command.value != 0,
+            .reset => {
+                for (&state.voices) |*voice| {
+                    if (voice.active) {
+                        voice.active = false;
+                        voices_released.* +%= 1;
+                    }
+                }
+                music_read.* = @intCast(command.sample);
+                state.music_expected = false;
+                state.music_end = std.math.maxInt(u64);
+                state.generation +%= 1;
+                state.sample = command.value;
+                state.spatial = state.target_spatial;
+                state.moving_emitters = 0;
+            },
+        }
+    }
+    @atomicStore(u32, &state.command_read, read, .release);
+}
+
+fn publish(state: *State, playback_ns: u64, next_sample: u64) void {
+    const sequence = @atomicLoad(u64, &state.sequence, .monotonic);
+    @atomicStore(u64, &state.sequence, sequence +% 1, .seq_cst);
+    @atomicStore(u64, &state.playback.sample, state.sample, .seq_cst);
+    @atomicStore(u64, &state.playback.playback_ns, playback_ns, .seq_cst);
+    @atomicStore(u64, &state.playback.next_sample, next_sample, .seq_cst);
+    @atomicStore(u32, &state.playback.paused, @intFromBool(state.paused), .seq_cst);
+    @atomicStore(u32, &state.playback.generation, state.generation, .seq_cst);
+    @atomicStore(u64, &state.sequence, sequence +% 2, .seq_cst);
+}
+
+export fn engine_audio_playback(state: *const State, out: *Playback) u32 {
+    for (0..4) |_| {
+        const first = @atomicLoad(u64, &state.sequence, .seq_cst);
+        if (first == 0) return 0;
+        if (first & 1 != 0) continue;
+        const snapshot: Playback = .{
+            .sample = @atomicLoad(u64, &state.playback.sample, .seq_cst),
+            .playback_ns = @atomicLoad(u64, &state.playback.playback_ns, .seq_cst),
+            .next_sample = @atomicLoad(u64, &state.playback.next_sample, .seq_cst),
+            .paused = @atomicLoad(u32, &state.playback.paused, .seq_cst),
+            .generation = @atomicLoad(u32, &state.playback.generation, .seq_cst),
+        };
+        if (first == @atomicLoad(u64, &state.sequence, .seq_cst)) {
+            out.* = snapshot;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+export fn engine_audio_underruns(state: *const State) u64 {
+    return @atomicLoad(u64, &state.underruns, .monotonic);
+}
+
+fn addPanned(total: *Stereo, pcm: Stereo, gain: f32, pan: f32) void {
+    total.left += pcm.left * gain * (1 - @max(0, pan));
+    total.right += pcm.right * gain * (1 + @min(0, pan));
+}
+
+fn lowPass(previous: f32, input: f32, coefficient: f32) f32 {
+    const filtered = input * coefficient + previous * (1 - coefficient);
+    // Avoid subnormals when a spatial clip trails off into silence.
+    return if (@abs(filtered) < 1e-15) 0 else filtered;
+}
+
+fn readMusic(
+    state: *const State,
+    read: *u32,
+    write: u32,
+    sample: u64,
+) ?Stereo {
+    while (read.* != write) : (read.* +%= 1) {
+        const frame = &state.stream[read.* % music_capacity];
+        // A reset submitted mid-callback can be followed by writes for a new song.
+        if (frame.generation != state.generation or frame.sample > sample) break;
+        if (frame.sample == sample) {
+            read.* +%= 1;
+            return frame.pcm;
+        }
+    }
+    return null;
+}
+
+fn render(
+    comptime spatial_enabled: bool,
+    state: *State,
+    pcm: [*]f32,
+    frames: usize,
+    music_read: *u32,
+    voices_released: *u32,
+) void {
+    const music_write = @atomicLoad(u32, &state.stream_write, .acquire);
+    const music_bus = state.buses[@backingInt(Bus.music)];
+    const volume = if (state.muted) 0 else state.volume;
+    var missing_music: u64 = 0;
+    for (0..frames) |frame| {
+        const sample = state.sample +| frame;
+        var total: Stereo = .{};
+        if (state.music_expected and sample < state.music_end) {
+            if (readMusic(state, music_read, music_write, sample)) |music| {
+                addPanned(&total, music, music_bus.gain, music_bus.pan);
+            } else {
+                missing_music += 1;
+            }
+        }
+
+        if (spatial_enabled) {
+            // One smoothing step per moving source per sample, independent
+            // of how many simultaneous voices share the source.
+            var pending = state.moving_emitters;
+            while (pending != 0) : (pending &= pending - 1) {
+                const index: u5 = @intCast(@ctz(pending));
+                const target = state.target_spatial[index];
+                const current = &state.spatial[index];
+                current.approach(target);
+                if (@abs(current.gain - target.gain) < 1e-5 and
+                    @abs(current.pan - target.pan) < 1e-5 and
+                    @abs(current.coefficient - target.coefficient) < 1e-5)
+                {
+                    current.* = target;
+                    state.moving_emitters &= ~(@as(u32, 1) << index);
+                }
+            }
+        }
+        for (&state.voices) |*voice| {
+            if (!voice.active or voice.start > sample) continue;
+
+            const bus = state.buses[@backingInt(voice.bus)];
+            const clip = state.clips[voice.clip];
+            var source: Stereo = .{
+                .left = clip.pcm[2 * voice.frame],
+                .right = clip.pcm[2 * voice.frame + 1],
+            };
+            var gain = voice.gain * bus.gain;
+            var pan = voice.pan + bus.pan;
+            if (spatial_enabled and voice.bus == .spatial) {
+                const spatial = state.spatial[voice.emitter];
+                voice.low_pass.left = lowPass(voice.low_pass.left, source.left, spatial.coefficient);
+                voice.low_pass.right = lowPass(voice.low_pass.right, source.right, spatial.coefficient);
+                source = voice.low_pass;
+                gain *= spatial.gain;
+                pan += spatial.pan;
+            }
+            addPanned(&total, source, gain, std.math.clamp(pan, -1, 1));
+
+            voice.frame += 1;
+            if (voice.frame == clip.frames) {
+                voice.active = false;
+                voices_released.* +%= 1;
+            }
+        }
+        pcm[2 * frame] = std.math.clamp(total.left * volume, -1, 1);
+        pcm[2 * frame + 1] = std.math.clamp(total.right * volume, -1, 1);
+    }
+    if (missing_music != 0) {
+        const previous = @atomicLoad(u64, &state.underruns, .monotonic);
+        @atomicStore(u64, &state.underruns, previous +| missing_music, .monotonic);
+    }
+}
+
+export fn engine_audio_mix(state: *State, pcm: [*]f32, frames: usize, playback_ns: u64) void {
+    var music_read = @atomicLoad(u32, &state.stream_read, .monotonic);
+    var voices_released = @atomicLoad(u32, &state.voices_released, .monotonic);
+    consumeCommands(state, &music_read, &voices_released);
+    const next_sample = if (state.paused) state.sample else state.sample +| frames;
+    publish(state, playback_ns, next_sample);
+
+    if (state.paused) {
+        @memset(pcm[0 .. 2 * frames], 0);
+    } else if (with_spatial and state.profile == 1) {
+        render(true, state, pcm, frames, &music_read, &voices_released);
+    } else {
+        render(false, state, pcm, frames, &music_read, &voices_released);
+    }
+
+    state.sample = next_sample;
+    @atomicStore(u32, &state.stream_read, music_read, .release);
+    @atomicStore(u32, &state.voices_released, voices_released, .release);
+}
+
+test "samples from a queued reset survive the current callback" {
+    var state: State = undefined;
+    @memset(std.mem.asBytes(&state), 0);
+    engine_audio_init(&state, 2);
+    try std.testing.expectEqual(2, engine_audio_write_music(&state, &.{ 0.5, 0.5, 0.5, 0.5 }, 2));
+
+    var music_read: u32 = 0;
+    var voices_released: u32 = 0;
+    consumeCommands(&state, &music_read, &voices_released);
+    try std.testing.expectEqual(1, engine_audio_command(&state, &.{ .kind = .reset }));
+    try std.testing.expectEqual(1, engine_audio_write_music(&state, &.{ 0.25, 0.25 }, 1));
+
+    const music_write = @atomicLoad(u32, &state.stream_write, .acquire);
+    try std.testing.expectEqual(Stereo{ .left = 0.5, .right = 0.5 }, readMusic(&state, &music_read, music_write, 0).?);
+    try std.testing.expectEqual(Stereo{ .left = 0.5, .right = 0.5 }, readMusic(&state, &music_read, music_write, 1).?);
+    try std.testing.expect(readMusic(&state, &music_read, music_write, 2) == null);
+    @atomicStore(u32, &state.stream_read, music_read, .release);
+
+    var output: [2]f32 = undefined;
+    engine_audio_mix(&state, &output, 1, 0);
+    try std.testing.expectEqual([2]f32{ 0.25, 0.25 }, output);
+}
+
+test "single producer and consumer cursors wrap at u32 max" {
+    var state: State = undefined;
+    @memset(std.mem.asBytes(&state), 0);
+    engine_audio_init(&state, 0);
+    const near_wrap = std.math.maxInt(u32) - 1;
+    state.command_read = near_wrap;
+    state.command_write = near_wrap;
+    state.stream_read = near_wrap;
+    state.stream_write = near_wrap;
+    const samples = [_]f32{ 0.5, 0.125, 0.0, -0.25, -0.125, 0.25, -0.5, 0.25 };
+    try std.testing.expectEqual(4, engine_audio_write_music(&state, &samples, 4));
+    try std.testing.expectEqual(1, engine_audio_command(&state, &.{ .kind = .finish_music }));
+    var output: [8]f32 = undefined;
+    engine_audio_mix(&state, &output, 4, 0);
+    try std.testing.expectEqual(samples, output);
+    try std.testing.expectEqual(2, state.stream_read);
+    try std.testing.expectEqual(0, state.command_read);
+}

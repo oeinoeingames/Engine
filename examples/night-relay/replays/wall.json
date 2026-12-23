@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "seed": 42,
+  "duration": 240000,
+  "events": [
+    { "sample": 0, "action": "confirm" },
+    { "sample": 0, "action": "confirm" },
+    { "sample": 91200, "action": "toggle_wall" },
+    { "sample": 96000, "action": "lane0" },
+    { "sample": 187200, "action": "toggle_wall" }
+  ],
+  "checks": [
+    { "sample": 800, "screen": "playing", "wall": false },
+    { "sample": 96000, "screen": "playing", "wall": true, "perfect": 1 },
+    { "sample": 192000, "wall": false }
+  ]
+}

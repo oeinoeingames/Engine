@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "seed": 42,
+  "duration": 48000,
+  "events": [],
+  "checks": [
+    {
+      "sample": 0,
+      "screen": "title",
+      "best": 98000
+    }
+  ]
+}

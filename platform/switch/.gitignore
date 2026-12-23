@@ -1,0 +1,6 @@
+/build/
+/build-smoke/
+/*.lst
+/build-arm/
+/build-check/
+/build-*/

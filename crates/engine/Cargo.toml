@@ -1,0 +1,25 @@
+[package]
+name = "engine"
+edition.workspace = true
+version.workspace = true
+
+[features]
+spatial = ["audio/spatial"]
+default = ["spatial", "std", "3d"]
+std = ["dep:socket2"]
+3d = ["dep:scene"]
+host = []
+frame-dump = ["dep:serde_json"]
+testing = ["std", "frame-dump", "serde_json/std"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = {version = "1", optional = true, default-features = false, features=["alloc"]}
+audio = { path = "../audio",default-features = false }
+scene = { path = "../scene", optional = true }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+socket2 = {version="0.6", optional=true,features=["all"]}
+
+[build-dependencies]
+cc = "1"

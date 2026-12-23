@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Replay with sample-accurate assertions",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "seed", "duration"],
+  "properties": {
+    "version": { "const": 1 },
+    "seed": { "$ref": "#/$defs/u64" },
+    "duration": { "$ref": "#/$defs/sample" },
+    "chart_id": { "$ref": "#/$defs/u64" },
+    "source": {
+      "type": "object", "additionalProperties": false, "required": ["engine", "music_id", "offset_samples"],
+      "properties": {
+        "engine": { "type": "string" },
+        "music_id": { "$ref": "#/$defs/u64" },
+        "offset_samples": { "type": "integer", "minimum": -24000, "maximum": 24000 }
+      }
+    },
+    "events": {
+      "type": "array", "description": "Sorted by sample. Applied before checks at the same sample.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["sample", "action"],
+        "properties": {
+          "sample": { "$ref": "#/$defs/sample" },
+          "action": { "enum": ["lane0", "lane1", "lane2", "lane3", "confirm", "back", "pause", "toggle_stage", "toggle_wall", "quit", "suspend", "resume"] }
+        }
+      }
+    },
+    "checks": {
+      "type": "array", "description": "Sorted by sample. Each field supplied must match exactly.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["sample"],
+        "properties": {
+          "sample": { "$ref": "#/$defs/sample" },
+          "song_sample": { "$ref": "#/$defs/sample" },
+          "screen": { "enum": ["title", "select", "playing", "paused", "results"] },
+          "render": { "enum": ["2d", "3d"] },
+          "wall": { "type": "boolean" },
+          "score": { "$ref": "#/$defs/u32" },
+          "best": { "$ref": "#/$defs/u32" },
+          "combo": { "$ref": "#/$defs/u32" },
+          "max_combo": { "$ref": "#/$defs/u32" },
+          "perfect": { "$ref": "#/$defs/u32" },
+          "good": { "$ref": "#/$defs/u32" },
+          "miss": { "$ref": "#/$defs/u32" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "u64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "sample": { "type": "integer", "minimum": 0, "maximum": 4147200000 }
+  }
+}

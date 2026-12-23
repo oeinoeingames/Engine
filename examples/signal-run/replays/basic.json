@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "seed": 42,
+  "ticks": 120,
+  "events": [
+    { "sample": 51623, "action": "lane1" },
+    { "sample": 53000, "action": "lane1", "down": false }
+  ],
+  "checks": [
+    { "tick": 0, "expect": { "caught": 0, "lane": 0 } },
+    { "tick": 60, "expect": { "caught": 1, "missed": 0 } },
+    { "tick": 65, "expect": { "lane": 1 } },
+    { "tick": 120, "expect": { "caught": 2, "missed": 0 } }
+  ]
+}

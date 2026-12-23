@@ -1,0 +1,24 @@
+version = 1
+title = "Orrery"
+render = "3d"
+audio = "spatial"
+chart = "assets/notes.json"
+volume = 0.65
+
+[assets]
+model = "assets/orrery.glb"
+environment = "assets/studio.hdr"
+environment_resolution = 128
+environment_intensity = 0.85
+environment_yaw_degrees = 32.0
+
+[display]
+hdr = "auto"
+exposure_ev = 0.25
+view = "lit"
+
+[animation]
+clip = "Transit"
+repeat = "loop"
+speed = 1.0
+start_seconds = 0.0

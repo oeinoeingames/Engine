@@ -1,0 +1,105 @@
+.DEFAULT_GOAL := all
+
+ifeq ($(strip $(DEVKITPRO)),)
+$(error Set DEVKITPRO to a devkitPro installation with switch-dev)
+endif
+
+ROOT := $(abspath ../..)
+ifeq ($(SMOKE),1)
+BUILD := build-smoke
+TARGET := night-relay-smoke
+GAME_INPUT = $(BUILD)/smoke.o
+else
+ifeq ($(CHECK),1)
+BUILD := build-check
+TARGET := night-relay-check
+else
+BUILD := build
+TARGET := night-relay
+endif
+GAME_LIB ?= $(ROOT)/target/aarch64-unknown-none/release/libgame.a
+GAME_INPUT := $(GAME_LIB)
+endif
+
+ifeq ($(FLAT),1)
+override BUILD := $(BUILD)-flat
+endif
+
+APP_TITLE := Night Relay$(if $(filter 1,$(CHECK)), Check,)
+APP_AUTHOR := Night Relay
+APP_VERSION := 0.1.0
+include $(DEVKITPRO)/libnx/switch_rules
+
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+CFLAGS += $(ARCH) -D__SWITCH__ -I$(ROOT)/include -I$(LIBNX)/include -I$(PORTLIBS)/include
+ifeq ($(FLAT),1)
+CFLAGS += -DENGINE_2D_ONLY
+endif
+LDFLAGS := -specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(TARGET).map
+OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(GAME_INPUT) $(ZIG_OBJ)
+LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
+LIBS := -ldeko3d -lnx -lm
+LD := $(CC)
+ROMFS := $(BUILD)/romfs
+NROFLAGS := --icon=$(APP_ICON) --nacp=$(TARGET).nacp --romfsdir=$(ROMFS)
+SHADERS := $(addprefix $(ROMFS)/shaders/,ui.vert.dksh ui.frag.dksh)
+ifneq ($(FLAT),1)
+SHADERS += $(addprefix $(ROMFS)/shaders/,world.vert.dksh world.frag.dksh shadow.vert.dksh shadow.frag.dksh)
+endif
+
+.PHONY: all clean sync-assets link-inputs
+all: $(TARGET).nro
+
+ifeq ($(CHECK),1)
+$(ROMFS)/check:
+	@mkdir -p $(ROMFS)
+	@echo 1 > $@
+$(TARGET).nro: $(ROMFS)/check
+endif
+$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) sync-assets
+# The archive path or optional link objects can change across make invocations.
+$(TARGET).elf: $(OFILES) Makefile link-inputs
+
+# Guest and host clocks can differ. Recompile the adapter and shaders but
+# never allow devkitA64's implicit %.a rule to overwrite an external staticlib.
+ifneq ($(strip $(GAME_LIB)),)
+$(GAME_LIB):
+	@test -s "$@" || { echo "Missing game library. Run scripts/arm64.sh"; exit 1; }
+endif
+$(TARGET).nacp: link-inputs
+$(BUILD)/%.o: %.c Makefile link-inputs
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(ROMFS)/shaders/%.vert.dksh: shaders/%.vert link-inputs
+	@mkdir -p $(@D)
+	uam -s vert -o $@ $<
+
+$(ROMFS)/shaders/%.frag.dksh: shaders/%.frag link-inputs
+	@mkdir -p $(@D)
+	uam -s frag -o $@ $<
+
+ifneq ($(strip $(PAK)),)
+sync-assets: $(PAK)
+	@mkdir -p $(ROMFS)
+	@cmp -s "$<" "$(ROMFS)/game.pak" || cp "$<" "$(ROMFS)/game.pak"
+else
+sync-assets:
+	@rm -f $(ROMFS)/game.pak
+endif
+
+clean:
+	rm -rf $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf $(TARGET).map $(TARGET).lst
+
+-include $(wildcard $(BUILD)/*.d)
+
+# This target runs the very same archive used by the NRO on Linux ARM64,
+# substituting only the C host for a deterministic test device.
+.PHONY: check-arm64
+check-arm64: $(GAME_LIB)
+	@mkdir -p build-arm
+	python3 $(ROOT)/tests/arm_inputs.py > build-arm/arm_inputs.h
+	/usr/bin/gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I$(ROOT)/include -Ibuild-arm \
+	    $(ROOT)/tests/arm64_host.c network.c $(GAME_LIB) -lm -o build-arm/verify
+	build-arm/verify $(if $(PAK),$(PAK),$(ROOT)/dist/game.pak) $(STAGE_PAK)

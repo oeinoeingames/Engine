@@ -1,0 +1,31 @@
+{
+  "version":1, "ticks":180, "seed":42,
+  "events":[
+    {"sample":32000,"action":"pause"},
+    {"sample":32800,"action":"pause","down":false},
+    {"sample":40000,"action":"lane3"},
+    {"sample":56000,"action":"lane3","down":false},
+    {"sample":64000,"action":"lane2"},
+    {"sample":64800,"action":"lane2","down":false},
+    {"sample":72000,"action":"toggle_wall"},
+    {"sample":72800,"action":"toggle_wall","down":false},
+    {"sample":80000,"action":"pause"},
+    {"sample":80800,"action":"pause","down":false},
+    {"sample":96000,"action":"toggle_wall"},
+    {"sample":96800,"action":"toggle_wall","down":false},
+    {"sample":104000,"action":"toggle_stage"},
+    {"sample":104800,"action":"toggle_stage","down":false},
+    {"sample":136000,"action":"confirm"},
+    {"sample":136800,"action":"confirm","down":false}
+  ],
+  "checks":[
+    {"tick":0,"expect":{"light":0,"speed":1,"hud":true,"angle":24}},
+    {"tick":30,"expect":{"position":24000,"clip":0.5,"flare":1.0},"tolerance":0.0001},
+    {"tick":49,"expect":{"paused":true,"position":31200}},
+    {"tick":95,"expect":{"position":31200,"light":1,"speed":2,"angle":64}},
+    {"tick":110,"expect":{"position":48800,"paused":false}},
+    {"tick":140,"expect":{"hud":false,"light":2}},
+    {"tick":170,"expect":{"position":0,"flare":0.0,"angle":24,"light":0,"hud":true}},
+    {"tick":180,"expect":{"position":8000}}
+  ]
+}
