@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "ticks": 28,
+  "seed": 7,
+  "events": [
+    {
+      "sample": 800,
+      "action": "pause"
+    },
+    {
+      "sample": 4000,
+      "action": "toggle_wall",
+      "down": true
+    },
+    {
+      "sample": 4800,
+      "action": "toggle_wall",
+      "down": false
+    },
+    {
+      "sample": 8000,
+      "action": "toggle_wall",
+      "down": true
+    },
+    {
+      "sample": 8800,
+      "action": "toggle_wall",
+      "down": false
+    },
+    {
+      "sample": 12000,
+      "action": "toggle_wall",
+      "down": true
+    },
+    {
+      "sample": 12800,
+      "action": "toggle_wall",
+      "down": false
+    },
+    {
+      "sample": 16000,
+      "action": "toggle_wall",
+      "down": true
+    },
+    {
+      "sample": 16800,
+      "action": "toggle_wall",
+      "down": false
+    }
+  ],
+  "checks": [
+    {
+      "tick": 4,
+      "expect": {
+        "aa": "msaa4x",
+        "paused": true,
+        "time": 0
+      }
+    },
+    {
+      "tick": 9,
+      "expect": {
+        "aa": "off",
+        "paused": true,
+        "time": 0
+      }
+    },
+    {
+      "tick": 14,
+      "expect": {
+        "aa": "fxaa",
+        "paused": true,
+        "time": 0
+      }
+    },
+    {
+      "tick": 19,
+      "expect": {
+        "aa": "msaa2x",
+        "paused": true,
+        "time": 0
+      }
+    },
+    {
+      "tick": 24,
+      "expect": {
+        "aa": "msaa4x",
+        "paused": true,
+        "time": 0
+      }
+    }
+  ]
+}

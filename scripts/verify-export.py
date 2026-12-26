@@ -43,7 +43,7 @@ def archives(work):
 def check_switch(work):
     expected = json.loads((DIST/"proof/nro.json").read_text())["packages"]
     files = sorted((work/"switch").rglob("*.nro"))
-    require(len(files) == len(expected) == 11, "missing Switch apps")
+    require(len(files) == len(expected) == 13, "missing Switch apps")
     for meta in expected.values():
         require(hashlib.sha256((work/meta["sd_path"]).read_bytes()).hexdigest() == meta["sha256"],
                 meta["sd_path"])
@@ -90,9 +90,36 @@ def peer_test(engine, work, run):
 
 def check(work):
     packages = archives(work)
+    roadmap_sources = (
+        "crates/engine/src/windows_gpu.rs", "platform/windows/test-device.ps1",
+        "platform/macos/test-device.sh", "platform/macos/test_device.m", "platform/macos/engine_host.m",
+        "scripts/release.py", "scripts/verify-release.py", "scripts/verify-roadmap.py",
+        "docs/release.md", "docs/roadmap-verification.md", "docs/level-editor.md",
+        "examples/lantern-trail/levels/index.json", "examples/prism-vault/project.levels.json",
+        "examples/prism-vault/art/make-prism-vault.py", "examples/prism-vault/art/prism-vault.glb",
+        "examples/prism-vault/assets/prism-vault.rmodel", "tools/level-editor/server.mjs",
+        "tools/level-editor/editor.js", "tools/level-editor/preview.js",
+    )
+    thumbnails = (
+        f"tests/fixtures/roadmap/{game}-{screen}.png"
+        for game in ("lantern-trail", "prism-vault")
+        for screen in ("title", "play", "results")
+    )
+    for name in (*roadmap_sources, *thumbnails):
+        require((work/"game-making"/name).read_bytes() == (ROOT/name).read_bytes(),
+                f"incorrect source file {name}")
+    fonts = Path("crates/engine/fonts")
+    for name in ("OFL.txt", "NanumGothic-Bold.ttf"):
+        require((work/"game-making"/fonts/name).read_bytes() == (ROOT/fonts/name).read_bytes(),
+                f"incorrect source file {name}")
+    license_text = (ROOT/fonts/"OFL.txt").read_bytes()
+    require((work/"switch/NanumGothic-OFL.txt").read_bytes() == license_text, "Switch font license")
     apps = sorted((work/"Relay").rglob("*.app"))
-    require(len(apps) == 8, "missing Mac apps")
+    require(len(apps) == 12 and {"Lantern Trail.app", "Prism Vault.app"} <= {app.name for app in apps},
+            "missing Mac apps")
     for app in apps:
+        require((app/"Contents/Resources/NanumGothic-OFL.txt").read_bytes() == license_text,
+                f"incorrect font license in {app}")
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True, timeout=30)
     engine = work/"Relay/engine"
     samples = work/"Relay-Tools"

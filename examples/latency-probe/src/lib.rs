@@ -30,7 +30,7 @@ pub fn create() -> (Probe, AudioRenderer) {
     let (audio, render) = mixer.split();
     (
         Probe {
-            surface: Canvas::new(480, 270).unwrap(),
+            surface: Canvas::scaled(480, 270, 2).unwrap(),
             audio,
             click,
             presses: 0,
@@ -102,7 +102,7 @@ impl Application for Probe {
         Picture::overlay(self.surface.texture())
     }
 }
-#[cfg(any(target_os = "macos", target_os = "none"))]
+#[cfg(any(target_os = "macos", windows, target_os = "none"))]
 pub fn run() -> Result<(), i32> {
     let (mut app, mut renderer) = create();
     let options = engine::host::Options {

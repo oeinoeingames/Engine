@@ -1,0 +1,33 @@
+{"version":2,"seed":17,"ticks":201,
+ "events": [
+   {"sample":800,"action":10,"value":-32767},
+   {"sample":1600,"action":10,"value":0},
+   {"sample":3200,"action":12,"value":32767},
+   {"sample":4000,"action":12,"value":0},
+   {"sample":5600,"action":10,"value":-32767},
+   {"sample":6400,"action":10,"value":0},
+   {"sample":8000,"action":10,"value":-32767},
+   {"sample":8800,"action":10,"value":0},
+   {"sample":10400,"action":12,"value":32767},
+   {"sample":11200,"action":12,"value":0},
+   {"sample":38400,"action":12,"value":32767},
+   {"sample":39200,"action":12,"value":0},
+   {"sample":66400,"action":12,"value":32767},
+   {"sample":67200,"action":12,"value":0},
+   {"sample":94400,"action":12,"value":32767},
+   {"sample":95200,"action":12,"value":0},
+   {"sample":122400,"action":12,"value":32767},
+   {"sample":123200,"action":12,"value":0},
+   {"sample":150400,"action":9,"value":32767},
+   {"sample":151200,"action":9,"value":0}
+ ],
+ "checks": [
+   {"tick":0,"expect":{"screen":"title","render_resolution":"720p"}},
+   {"tick":47,"expect":{"screen":"settings","render_resolution":"1080p","storage_ok":true}},
+   {"tick":82,"expect":{"screen":"settings","render_resolution":"1440p","storage_ok":true}},
+   {"tick":117,"expect":{"screen":"settings","render_resolution":"2160p","storage_ok":true}},
+   {"tick":152,"expect":{"screen":"settings","render_resolution":"540p","storage_ok":true}},
+   {"tick":187,"expect":{"screen":"settings","render_resolution":"720p","storage_ok":true}},
+   {"tick":190,"expect":{"screen":"title","render_resolution":"720p"}}
+ ]
+}

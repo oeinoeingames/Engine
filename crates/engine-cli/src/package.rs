@@ -21,7 +21,7 @@ pub(crate) fn execute(cmd: &mut Command) -> Result<()> {
 
 /// Cargo separates encoded flags with ASCII unit separators. This also works
 /// for SDK and project directories containing spaces, unlike plain RUSTFLAGS.
-fn bundle_compiler(root: &Path, dir: &Path) -> Result<Command> {
+fn bundle_compiler(root: &Path, dir: &Path, target: Target) -> Result<Command> {
     use std::env;
     let mut flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_else(|_| {
         env::var("RUSTFLAGS")
@@ -48,6 +48,12 @@ fn bundle_compiler(root: &Path, dir: &Path) -> Result<Command> {
     if game != root {
         remap(&game, "/build/game");
     }
+    if target == Target::Windows {
+        if !flags.is_empty() {
+            flags.push('\x1f');
+        }
+        flags.push_str("-Ctarget-feature=+crt-static");
+    }
     let mut cmd = Command::new("cargo");
     cmd.current_dir(game)
         .env("RELAY_APP_BUNDLE", "1")
@@ -60,7 +66,7 @@ fn mac(root: &Path, out: &Path, pak: &[u8], title: &str, flat: bool) -> Result<P
         cfg!(target_os = "macos"),
         "building a Mac bundle requires macOS"
     );
-    let mut cargo = bundle_compiler(root, root)?;
+    let mut cargo = bundle_compiler(root, root, Target::Macos)?;
     cargo.args(["build", "--release", "--locked", "-p", "engine-cli"]);
     if flat {
         cargo.args(["--no-default-features", "--features", "host"]);
@@ -70,14 +76,98 @@ fn mac(root: &Path, out: &Path, pak: &[u8], title: &str, flat: bool) -> Result<P
     execute(cargo.arg("--target-dir").arg(&target))?;
     bundle(out, &target.join("release/engine"), Some(pak), title, false)
 }
-fn bundle(
-    out: &Path,
-    binary: &Path,
-    pak: Option<&[u8]>,
-    title: &str,
-    network: bool,
-) -> Result<PathBuf> {
-    let name: String = title
+
+pub(crate) const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+pub(crate) const WINDOWS_NATIVE: bool =
+    cfg!(all(windows, target_arch = "x86_64", target_env = "msvc"));
+
+fn windows_compiler(root: &Path, dir: &Path, build: &Path) -> Result<Command> {
+    ensure!(
+        WINDOWS_NATIVE,
+        "building a Windows ZIP requires the x64 Windows MSVC SDK"
+    );
+    let mut cargo = bundle_compiler(root, dir, Target::Windows)?;
+    cargo
+        .current_dir(windows_compiler_path(dir))
+        .args([
+            "build",
+            "--release",
+            "--target",
+            WINDOWS_TARGET,
+            "--target-dir",
+        ])
+        .arg(windows_compiler_path(build));
+    Ok(cargo)
+}
+
+fn windows_compiler_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::{
+            ffi::OsString,
+            path::{Component, Prefix},
+        };
+
+        // MSVC LINK does not accept verbatim paths in all arguments, including
+        // the temporary proc-macro files under Cargo's target directory.
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let mut ordinary = match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:", char::from(drive))),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut unc = OsString::from(r"\\");
+                    unc.push(server);
+                    unc.push(r"\");
+                    unc.push(share);
+                    PathBuf::from(unc)
+                }
+                _ => return path.to_path_buf(),
+            };
+            ordinary.extend(components);
+            return ordinary;
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_compiler_paths_drop_verbatim_prefixes() {
+    for (input, expected) in [
+        (r"\\?\C:\Relay SDK\target", r"C:\Relay SDK\target"),
+        (
+            r"\\?\UNC\host\share\Relay SDK\target",
+            r"\\host\share\Relay SDK\target",
+        ),
+        (r"C:\Relay SDK\target", r"C:\Relay SDK\target"),
+    ] {
+        assert_eq!(windows_compiler_path(Path::new(input)), Path::new(expected));
+    }
+}
+
+fn windows_bundle(out: &Path, binary: &Path, pak: Option<&[u8]>, name: &str) -> Result<PathBuf> {
+    // Stage inside the destination so only a completed archive replaces the old one.
+    let stage = tempfile::tempdir_in(out)?;
+    fs::copy(binary, stage.path().join("engine.exe"))?;
+    fs::write(
+        stage.path().join("NanumGothic-OFL.txt"),
+        include_bytes!("../../engine/fonts/OFL.txt"),
+    )?;
+    let mut tar = Command::new("tar.exe");
+    tar.current_dir(stage.path())
+        .args(["-caf", "game.zip", "engine.exe", "NanumGothic-OFL.txt"]);
+    if let Some(pak) = pak {
+        fs::write(stage.path().join("game.pak"), pak)?;
+        tar.arg("game.pak");
+    }
+    execute(&mut tar)?;
+    let artifact = out.join(format!("game-{name}-windows-x64.zip"));
+    fs::rename(stage.path().join("game.zip"), &artifact)?;
+    Ok(artifact)
+}
+
+fn desktop_title(title: &str) -> String {
+    title
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
@@ -86,7 +176,17 @@ fn bundle(
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+
+fn bundle(
+    out: &Path,
+    binary: &Path,
+    pak: Option<&[u8]>,
+    title: &str,
+    network: bool,
+) -> Result<PathBuf> {
+    let name = desktop_title(title);
     let lan = if network {
         "<key>NSLocalNetworkUsageDescription</key><string>Find nearby game rooms and play with other devices on your local network.</string>"
     } else {
@@ -97,6 +197,10 @@ fn bundle(
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::create_dir_all(contents.join("Resources"))?;
     fs::copy(binary, contents.join("MacOS/engine"))?;
+    fs::write(
+        contents.join("Resources/NanumGothic-OFL.txt"),
+        include_bytes!("../../engine/fonts/OFL.txt"),
+    )?;
     crate::icon::mac(&contents.join("Resources/Game.icns"), title, pak.is_some())?;
     if let Some(pak) = pak {
         fs::write(contents.join("Resources/game.pak"), pak)?;
@@ -232,21 +336,48 @@ pub fn build(target: Target, out: &Path, bytes: &[u8], flat: bool, check: bool) 
     let out = out.canonicalize()?;
     // A Mac pack and a Switch pack may select different texture levels
     // and memory caps. Keep Mac data inside the app even for shared --out.
-    let (artifact, pak) = if target == Target::Macos {
-        let app = mac(&root, &out, bytes, &content.config.title, flat)?;
-        let pak = app.join("Contents/Resources/game.pak");
-        (app, pak)
-    } else {
-        let pak = out.join("game.pak");
-        fs::write(&pak, bytes)?;
-        let artifact = if target == Target::Switch {
-            switch(&root, &out, &pak, flat, check, &content.config)?
-        } else {
-            pak.clone()
-        };
-        (artifact, pak)
+    let (artifact, pak) = match target {
+        Target::Macos => {
+            let app = mac(&root, &out, bytes, &content.config.title, flat)?;
+            let pak = app.join("Contents/Resources/game.pak");
+            (app, Some(pak))
+        }
+        Target::Windows => {
+            let build = root.join("target/bundles");
+            let mut cargo = windows_compiler(&root, &root, &build)?;
+            cargo.args(["--locked", "-p", "engine-cli"]);
+            if flat {
+                cargo.args(["--no-default-features", "--features", "host"]);
+            }
+            execute(&mut cargo)?;
+            let name = desktop_title(&content.config.title);
+            let artifact = windows_bundle(
+                &out,
+                &build.join(WINDOWS_TARGET).join("release/engine.exe"),
+                Some(bytes),
+                &name,
+            )?;
+            (artifact, None)
+        }
+        Target::Switch | Target::Pak => {
+            let pak = out.join("game.pak");
+            fs::write(&pak, bytes)?;
+            let artifact = if target == Target::Switch {
+                switch(&root, &out, &pak, flat, check, &content.config)?
+            } else {
+                pak.clone()
+            };
+            (artifact, Some(pak))
+        }
     };
-    Ok(json!({"passed":true,"artifact":artifact,"pak":pak,"pack_bytes":bytes.len(),"only_2d":flat}))
+    let mut result =
+        json!({"passed":true,"artifact":artifact,"pack_bytes":bytes.len(),"only_2d":flat});
+    if let Some(pak) = pak {
+        result["pak"] = json!(pak);
+    } else {
+        result["pak_entry"] = json!("game.pak");
+    }
+    Ok(result)
 }
 
 fn switch_make(path: &Path) -> Command {
@@ -260,7 +391,7 @@ fn switch_make(path: &Path) -> Command {
 }
 
 /// Build a game using the public SDK, independent of the rhythm project's importer.
-/// The two targets use the same package and have distinct Cargo build directories.
+/// The targets use the same package and have distinct Cargo build directories.
 pub fn rust_game(dir: &Path, target: Target, out: &Path) -> Result<Value> {
     let root = crate::sdk_root()?;
     let manifest = dir.join("Cargo.toml").canonicalize()?;
@@ -297,7 +428,7 @@ pub fn rust_game(dir: &Path, target: Target, out: &Path) -> Result<Value> {
                 "building a Mac bundle requires macOS"
             );
             execute(
-                bundle_compiler(&root, dir)?
+                bundle_compiler(&root, dir, Target::Macos)?
                     .args(["build", "--release", "--bin", name, "--manifest-path"])
                     .arg(&manifest)
                     .arg("--target-dir")
@@ -315,6 +446,22 @@ pub fn rust_game(dir: &Path, target: Target, out: &Path) -> Result<Value> {
                 None,
                 title,
                 network,
+            )?
+        }
+        Target::Windows => {
+            execute(
+                windows_compiler(&root, dir, &build)?
+                    .args(["--bin", name, "--manifest-path"])
+                    .arg(windows_compiler_path(&manifest)),
+            )?;
+            windows_bundle(
+                &out,
+                &build
+                    .join(WINDOWS_TARGET)
+                    .join("release")
+                    .join(format!("{name}.exe")),
+                None,
+                name,
             )?
         }
         Target::Switch => {

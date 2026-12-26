@@ -1,0 +1,19 @@
+[package]
+name = "alpine"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[package.metadata.relay]
+title = "Alpine"
+only_2d = false
+test_trace = "replays/lake.json"
+
+[dependencies]
+libm = "0.2"
+engine = { path = "../../crates/engine", default-features = false, features = ["3d", "host"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }

@@ -2,7 +2,7 @@
 //! Audio runs on a separate callback with no reference to the application.
 use crate::graphics::Texture;
 use core::ffi::CStr;
-pub const ABI: u32 = 6;
+pub const ABI: u32 = 7;
 pub const MAX_INPUTS: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
@@ -24,10 +24,28 @@ pub enum Action {
     Suspend,
     Resume,
     ToggleWall,
+    // Sent only when Options::keypad is set.
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Control,
+    MoveUp,
+    MoveLeft,
+    MoveDown,
+    MoveRight,
+    TurnLeft,
+    TurnRight,
 }
 impl Action {
     pub fn from_code(code: u32) -> Option<Self> {
-        const VALUES: [Action; 12] = [
+        const VALUES: [Action; 29] = [
             Action::Lane0,
             Action::Lane1,
             Action::Lane2,
@@ -40,9 +58,192 @@ impl Action {
             Action::Suspend,
             Action::Resume,
             Action::ToggleWall,
+            Action::Digit0,
+            Action::Digit1,
+            Action::Digit2,
+            Action::Digit3,
+            Action::Digit4,
+            Action::Digit5,
+            Action::Digit6,
+            Action::Digit7,
+            Action::Digit8,
+            Action::Digit9,
+            Action::Control,
+            Action::MoveUp,
+            Action::MoveLeft,
+            Action::MoveDown,
+            Action::MoveRight,
+            Action::TurnLeft,
+            Action::TurnRight,
         ];
         VALUES.get(code as usize).copied()
     }
+}
+/// Physical keyboard positions using USB HID keyboard-page usage IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Key {
+    A = 4,
+    B = 5,
+    C = 6,
+    D = 7,
+    E = 8,
+    F = 9,
+    G = 10,
+    H = 11,
+    I = 12,
+    J = 13,
+    K = 14,
+    L = 15,
+    M = 16,
+    N = 17,
+    O = 18,
+    P = 19,
+    Q = 20,
+    R = 21,
+    S = 22,
+    T = 23,
+    U = 24,
+    V = 25,
+    W = 26,
+    X = 27,
+    Y = 28,
+    Z = 29,
+    Digit1 = 30,
+    Digit2 = 31,
+    Digit3 = 32,
+    Digit4 = 33,
+    Digit5 = 34,
+    Digit6 = 35,
+    Digit7 = 36,
+    Digit8 = 37,
+    Digit9 = 38,
+    Digit0 = 39,
+    Enter = 40,
+    Escape = 41,
+    Backspace = 42,
+    Tab = 43,
+    Space = 44,
+    Minus = 45,
+    Equal = 46,
+    BracketLeft = 47,
+    BracketRight = 48,
+    Backslash = 49,
+    Semicolon = 51,
+    Quote = 52,
+    Backquote = 53,
+    Comma = 54,
+    Period = 55,
+    Slash = 56,
+    CapsLock = 57,
+    F1 = 58,
+    F2 = 59,
+    F3 = 60,
+    F4 = 61,
+    F5 = 62,
+    F6 = 63,
+    F7 = 64,
+    F8 = 65,
+    F9 = 66,
+    F10 = 67,
+    F11 = 68,
+    F12 = 69,
+    PrintScreen = 70,
+    ScrollLock = 71,
+    Pause = 72,
+    Insert = 73,
+    Home = 74,
+    PageUp = 75,
+    Delete = 76,
+    End = 77,
+    PageDown = 78,
+    ArrowRight = 79,
+    ArrowLeft = 80,
+    ArrowDown = 81,
+    ArrowUp = 82,
+    NumLock = 83,
+    NumpadDivide = 84,
+    NumpadMultiply = 85,
+    NumpadSubtract = 86,
+    NumpadAdd = 87,
+    NumpadEnter = 88,
+    Numpad1 = 89,
+    Numpad2 = 90,
+    Numpad3 = 91,
+    Numpad4 = 92,
+    Numpad5 = 93,
+    Numpad6 = 94,
+    Numpad7 = 95,
+    Numpad8 = 96,
+    Numpad9 = 97,
+    Numpad0 = 98,
+    NumpadDecimal = 99,
+    IntlBackslash = 100,
+    ContextMenu = 101,
+    NumpadEqual = 103,
+    F13 = 104,
+    F14 = 105,
+    F15 = 106,
+    F16 = 107,
+    F17 = 108,
+    F18 = 109,
+    F19 = 110,
+    F20 = 111,
+    F21 = 112,
+    F22 = 113,
+    F23 = 114,
+    F24 = 115,
+    NumpadComma = 133,
+    IntlRo = 135,
+    IntlYen = 137,
+    KanaMode = 144,
+    Eisu = 145,
+    LeftControl = 224,
+    LeftShift = 225,
+    LeftAlt = 226,
+    LeftMeta = 227,
+    RightControl = 228,
+    RightShift = 229,
+    RightAlt = 230,
+    RightMeta = 231,
+}
+/// Mouse buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+/// Gamepad face buttons are named by their physical positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GamepadButton {
+    South,
+    East,
+    West,
+    North,
+    LeftShoulder,
+    RightShoulder,
+    Back,
+    Start,
+    LeftStick,
+    RightStick,
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+}
+/// Stick axes have positive Y up and triggers are nonnegative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GamepadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+    LeftTrigger,
+    RightTrigger,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
@@ -61,6 +262,152 @@ impl Input {
     }
     pub fn action(self) -> Option<Action> {
         Action::from_code(self.code)
+    }
+    /// Decode the opt-in native physical input stream.
+    pub fn physical(self) -> Option<crate::actions::PhysicalInput> {
+        use crate::actions::{Control, DeviceId, PhysicalInput};
+
+        let kind = self.code & 0xffff_0000;
+        let id = self.code as u16;
+        let device = DeviceId(u32::from(id >> 8));
+        let button = id as u8;
+        let down = if self.pressed == 0 { 0 } else { i16::MAX };
+        Some(match kind {
+            0x0200_0000 if id != 0 => PhysicalInput::Value {
+                device: DeviceId(0),
+                control: Control::Keyboard(id),
+                value: down,
+            },
+            0x0201_0000 if id <= MouseButton::Middle as u16 => PhysicalInput::Value {
+                device: DeviceId(1),
+                control: Control::MouseButton(button),
+                value: down,
+            },
+            0x0202_0000
+                if (2..=5).contains(&device.0) && button <= GamepadButton::DpadRight as u8 =>
+            {
+                PhysicalInput::Value {
+                    device,
+                    control: Control::GamepadButton(button),
+                    value: down,
+                }
+            }
+            0x0203_0000
+                if (2..=5).contains(&device.0) && button <= GamepadAxis::RightTrigger as u8 =>
+            {
+                PhysicalInput::Value {
+                    device,
+                    control: Control::GamepadAxis(button),
+                    value: (self.pressed as i16).max(-i16::MAX),
+                }
+            }
+            0x0204_0000 if (2..=5).contains(&device.0) && button == 0 => {
+                PhysicalInput::Connected(device)
+            }
+            0x0205_0000 if (2..=5).contains(&device.0) && button == 0 => {
+                PhysicalInput::Disconnected(device)
+            }
+            0x0206_0000 if id == 0 => PhysicalInput::Reset,
+            _ => return None,
+        })
+    }
+    /// Decode relative pointer motion into two physical sources. Positive Y is down.
+    pub fn physical_motion(self) -> Option<[crate::actions::PhysicalInput; 2]> {
+        use crate::actions::{Control, DeviceId, PhysicalInput};
+
+        let UiInput::Look { x, y } = self.ui()? else {
+            return None;
+        };
+        Some([(0, x), (1, y)].map(|(axis, value)| PhysicalInput::Value {
+            device: DeviceId(1),
+            control: Control::MouseMotion(axis),
+            value,
+        }))
+    }
+}
+impl Action {
+    /// Keypad digit 0..=9 for the opt-in keypad actions.
+    pub fn digit(self) -> Option<u8> {
+        let n = (self as u32).wrapping_sub(Action::Digit0 as u32);
+        (n < 10).then_some(n as u8)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerPhase {
+    Move,
+    Down,
+    Up,
+    Cancel,
+}
+/// Pointer coordinates span 0..=65535. The runtime converts resize events
+/// from physical to logical units before passing them to a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiInput {
+    Pointer {
+        id: u16,
+        phase: PointerPhase,
+        x: u16,
+        y: u16,
+    },
+    Navigate(Direction),
+    Activate,
+    Cancel,
+    Resize {
+        width: u16,
+        height: u16,
+    },
+    /// Relative pointer motion in points, sent only with Options::mouse_look.
+    Look {
+        x: i16,
+        y: i16,
+    },
+}
+impl Input {
+    pub fn ui(self) -> Option<UiInput> {
+        let (x, y) = (self.pressed as u16, (self.pressed >> 16) as u16);
+        if self.code >> 24 != 1 {
+            return None;
+        }
+        let id = (self.code >> 8) as u16;
+        Some(match self.code as u8 {
+            n @ 0..=3 => UiInput::Pointer {
+                id,
+                phase: [
+                    PointerPhase::Move,
+                    PointerPhase::Down,
+                    PointerPhase::Up,
+                    PointerPhase::Cancel,
+                ][n as usize],
+                x,
+                y,
+            },
+            _ if id != 0 => return None,
+            n @ 4..=7 if self.pressed != 0 => UiInput::Navigate(
+                [
+                    Direction::Left,
+                    Direction::Right,
+                    Direction::Up,
+                    Direction::Down,
+                ][n as usize - 4],
+            ),
+            8 if self.pressed != 0 => UiInput::Activate,
+            9 if x > 0 && y > 0 => UiInput::Resize {
+                width: x,
+                height: y,
+            },
+            10 => UiInput::Look {
+                x: x as i16,
+                y: y as i16,
+            },
+            _ => return None,
+        })
     }
 }
 #[derive(Default)]
@@ -92,11 +439,29 @@ pub enum Flow {
     Stop,
     Error,
 }
+/// Native cursor displayed over the focused game window on macOS and Windows.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    Hand,
+    IBeam,
+    Crosshair,
+    ResizeHorizontal,
+    ResizeVertical,
+    Hidden,
+}
+
 pub trait Application {
     /// The native host sets this before each update. Input and audio can
     /// advance without obtaining a drawable or submitting a GPU frame.
     fn set_presenting(&mut self, _present: bool) {}
     fn update(&mut self, now_ns: u64, events: &[Input]) -> Flow;
+    /// Request physical gameplay controls from the native host.
+    fn physical_input(&self) -> bool {
+        false
+    }
     /// Next scheduled input on the virtual 48 kHz timeline. The virtual host
     /// splits audio rendering precisely at this boundary.
     fn next_event_sample(&self) -> Option<u64> {
@@ -105,6 +470,21 @@ pub trait Application {
     /// Exclusive end of offline PCM. The terminal picture can be presented
     /// even when the final tick has no remaining audio to mix.
     fn end_sample(&self) -> Option<u64> {
+        None
+    }
+    /// Return the cursor to use after this update. Active mouse look hides it.
+    fn cursor(&self) -> Cursor {
+        Cursor::Arrow
+    }
+    /// Allow an interactive native host to capture the pointer when mouse look is enabled.
+    fn pointer_captured(&self) -> bool {
+        true
+    }
+    /// Set the internal render extent of a live macOS or Windows window.
+    /// `None` keeps the host default. Supported sizes are 960×540, 1280×720,
+    /// 1920×1080, 2560×1440, and 3840×2160. The host fits the image to the
+    /// window, and virtual captures and inactive device tests use their own extent.
+    fn render_resolution(&self) -> Option<(u32, u32)> {
         None
     }
     fn picture(&self) -> Picture<'_>;
@@ -190,6 +570,13 @@ pub struct Options<'a> {
     pub split_passes: bool,
     pub hdr_capture_path: Option<&'a CStr>,
     pub metal_trace_path: Option<&'a CStr>,
+    pub ui: bool,
+    /// Send digits, Control, WASD and Q/E instead of the lane keys. A Mac without a
+    /// keypad uses `,` `kl;` `iop` `890` for `0` `123` `456` `789`.
+    pub keypad: bool,
+    /// Hide and hold the pointer while the window is active and report relative
+    /// motion as UiInput::Look. Requires `ui`. Available on desktop hosts.
+    pub mouse_look: bool,
 }
 impl Default for Options<'_> {
     fn default() -> Self {
@@ -210,6 +597,9 @@ impl Default for Options<'_> {
             split_passes: false,
             hdr_capture_path: None,
             metal_trace_path: None,
+            ui: false,
+            keypad: false,
+            mouse_look: false,
         }
     }
 }
@@ -234,11 +624,27 @@ pub struct Stats {
     pub hdr_switches: u32,
 }
 
-#[cfg(any(all(feature = "host", target_os = "macos"), target_os = "none"))]
+#[cfg(any(
+    all(feature = "host", any(target_os = "macos", windows)),
+    target_os = "none"
+))]
 pub use native::{run, run_profiled};
-#[cfg(any(all(feature = "host", target_os = "macos"), target_os = "none"))]
+
+/// Returns the graphics backend selected by the last interactive Windows host on this thread.
+#[cfg(all(windows, feature = "host"))]
+pub fn windows_backend() -> Option<&'static str> {
+    crate::windows_gpu::active_backend()
+}
+#[cfg(any(
+    all(feature = "host", any(target_os = "macos", windows)),
+    target_os = "none"
+))]
 mod native {
     use super::*;
+    #[cfg(windows)]
+    mod windows_render {
+        include!("windows_render.rs");
+    }
     use audio::AudioRenderer;
     use core::{
         ffi::{c_char, c_void},
@@ -286,6 +692,8 @@ mod native {
         split_passes: u32,
         hdr_capture_path: *const c_char,
         metal_trace_path: *const c_char,
+        ui: u32,
+        keypad: u32,
     }
     #[repr(C)]
     struct Frame {
@@ -311,16 +719,32 @@ mod native {
     const _: () = {
         assert!(size_of::<Frame>() == 376);
         assert!(size_of::<Input>() == 16);
-        assert!(size_of::<RawOptions>() == 88);
+        assert!(size_of::<RawOptions>() == 96);
         assert!(size_of::<RawApp>() == 40);
         assert!(size_of::<Stats>() == 104);
         assert!(size_of::<FrameSample>() == 192);
     };
     unsafe extern "C" {
+        #[cfg(any(target_os = "macos", windows))]
+        fn engine_host_set_cursor(cursor: u32);
+        #[cfg(any(target_os = "macos", windows))]
+        fn engine_host_set_pointer_captured(captured: u32);
+        #[cfg(any(target_os = "macos", windows))]
+        fn engine_host_set_render_resolution(width: u32, height: u32);
+
+        #[cfg(not(target_os = "macos"))]
         fn engine_host_run(
             app: *const RawApp,
             options: *const RawOptions,
             stats: *mut Stats,
+        ) -> i32;
+        #[cfg(target_os = "macos")]
+        fn engine_host_run_with_resolution(
+            app: *const RawApp,
+            options: *const RawOptions,
+            stats: *mut Stats,
+            width: u32,
+            height: u32,
         ) -> i32;
     }
 
@@ -352,6 +776,14 @@ mod native {
             Flow::Stop => return 0,
             Flow::Error => return -1,
             Flow::Present => {}
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        // SAFETY: this callback runs synchronously on the native window's owner thread.
+        unsafe {
+            engine_host_set_cursor(app.cursor() as u32);
+            engine_host_set_pointer_captured(u32::from(app.pointer_captured()));
+            let (width, height) = app.render_resolution().unwrap_or_default();
+            engine_host_set_render_resolution(width, height);
         }
         let p = if will_present != 0 {
             app.picture()
@@ -483,9 +915,26 @@ mod native {
             split_passes: u32::from(options.split_passes),
             hdr_capture_path: options.hdr_capture_path.map_or(ptr::null(), CStr::as_ptr),
             metal_trace_path: options.metal_trace_path.map_or(ptr::null(), CStr::as_ptr),
+            ui: u32::from(options.ui),
+            keypad: u32::from(options.keypad)
+                | (u32::from(options.mouse_look) << 1)
+                | (u32::from(game.physical_input()) << 2),
         };
+        #[cfg(windows)]
+        crate::windows_gpu::reset_backend();
+        #[cfg(not(target_os = "macos"))]
         // SAFETY: two disjoint, uniquely borrowed contexts remain alive across all callbacks.
         let result = unsafe { engine_host_run(&app, &raw, &mut stats) };
+        #[cfg(target_os = "macos")]
+        let result = {
+            let (width, height) = if raw.offscreen == 0 {
+                game.render_resolution().unwrap_or_default()
+            } else {
+                (0, 0)
+            };
+            // SAFETY: two disjoint, uniquely borrowed contexts remain alive across all callbacks.
+            unsafe { engine_host_run_with_resolution(&app, &raw, &mut stats, width, height) }
+        };
         if result == 0 {
             Ok(stats)
         } else {
@@ -536,4 +985,87 @@ macro_rules! switch_entry {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, GamepadAxis, Input, Key};
+    use crate::actions::{
+        ActionId, ActionMapper, Binding, BindingSource, ContextId, Control, DeviceId, PhysicalInput,
+    };
+
+    fn input(code: u32, pressed: u32) -> Input {
+        Input {
+            time_ns: 13,
+            code,
+            pressed,
+        }
+    }
+
+    #[test]
+    fn physical_events_map_usb_keys_and_release_axes_on_disconnect() {
+        let run = ActionId(1);
+        let steer = ActionId(2);
+        let context = ContextId(1);
+        let key = Control::Keyboard(Key::W as u16);
+        let axis = Control::GamepadAxis(GamepadAxis::LeftY as u8);
+        let mut mapper =
+            ActionMapper::new(
+                [(run, key), (steer, axis)].map(|(action, control)| Binding {
+                    context,
+                    action,
+                    slot: 0,
+                    source: BindingSource::button(control),
+                }),
+            );
+        mapper.set_context(Some(context));
+        mapper.begin_tick();
+        let assert_value = |mapper: &ActionMapper, action, value| {
+            assert_eq!(mapper.value(action), value);
+        };
+        let key_down = input(0x0200_0000 | Key::W as u32, 1);
+        assert_eq!(key_down.action(), None);
+        assert_eq!(
+            key_down.physical(),
+            Some(PhysicalInput::Value {
+                device: DeviceId(0),
+                control: key,
+                value: i16::MAX,
+            })
+        );
+        mapper.ingest(key_down.physical().unwrap());
+        assert_value(&mapper, run, i16::MAX);
+        let pad_axis = 0x0203_0200 | GamepadAxis::LeftY as u32;
+        for value in [1024i16, -4096, 0, i16::MIN] {
+            mapper.ingest(input(pad_axis, u32::from(value as u16)).physical().unwrap());
+            assert_value(&mapper, steer, value.max(-i16::MAX));
+        }
+        mapper.ingest(input(0x0205_0200, 0).physical().unwrap());
+        assert_value(&mapper, steer, 0);
+        assert_value(&mapper, run, i16::MAX);
+        assert!(mapper.released(steer));
+        mapper.ingest(input(0x0204_0200, 1).physical().unwrap());
+        mapper.ingest(input(pad_axis, 1024).physical().unwrap());
+        assert_value(&mapper, steer, 1024);
+        mapper.ingest(input(0x0206_0000, 0).physical().unwrap());
+        assert_value(&mapper, run, 0);
+        assert_value(&mapper, steer, 0);
+        assert_eq!(Input::new(0, Action::Lane0, true).physical(), None);
+    }
+
+    #[test]
+    fn relative_motion_shares_the_ui_event_layout() {
+        let event = input(0x0100_000a, (u32::from((-47_i16) as u16) << 16) | 12);
+        assert_eq!(
+            event.physical_motion(),
+            Some(
+                [(0, 12), (1, -47)].map(|(axis, value)| PhysicalInput::Value {
+                    device: DeviceId(1),
+                    control: Control::MouseMotion(axis),
+                    value,
+                })
+            )
+        );
+        assert_eq!(event.physical(), None);
+    }
 }

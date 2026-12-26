@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "start": {
+    "scene": "moss-court",
+    "spawn": "west"
+  },
+  "scenes": [
+    {
+      "id": "moss-court",
+      "path": "moss-court.json"
+    },
+    {
+      "id": "tidal-garden",
+      "path": "tidal-garden.json"
+    }
+  ],
+  "prefabs": [
+    {
+      "id": "ember",
+      "path": "ember-prefab.json"
+    },
+    {
+      "id": "waystone",
+      "path": "waystone-prefab.json"
+    },
+    {
+      "id": "gate",
+      "path": "gate-prefab.json"
+    }
+  ],
+  "assets": [
+    {
+      "id": "twilight-tiles",
+      "path": "tile-legend.json",
+      "dependencies": []
+    }
+  ]
+}

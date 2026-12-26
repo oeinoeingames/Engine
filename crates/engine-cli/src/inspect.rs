@@ -1,3 +1,4 @@
+use crate::package::{WINDOWS_NATIVE, WINDOWS_TARGET};
 use crate::{Schema, Target};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -34,6 +35,21 @@ fn output(executable: &Path, args: &[&str]) -> Option<String> {
         .next()
         .map(|s| s.trim().to_string())
 }
+
+fn windows_linker_ready() -> Result<bool> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("probe.rs");
+    std::fs::write(&source, "fn main() {}\n")?;
+    Ok(Command::new("rustc")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["--target", WINDOWS_TARGET, "-Ctarget-feature=+crt-static"])
+        .arg(&source)
+        .arg("-o")
+        .arg(dir.path().join("probe.exe"))
+        .output()
+        .is_ok_and(|o| o.status.success()))
+}
+
 pub fn doctor(target: Target) -> Result<Value> {
     let root = crate::sdk_root()?;
     let rust = output(Path::new("rustc"), &["-V"]);
@@ -62,6 +78,23 @@ pub fn doctor(target: Target) -> Result<Value> {
                 missing.push("macOS and Xcode command line tools");
             }
             json!({"target":"macos","sdk":sdk,"runtime_host":cfg!(all(target_os="macos",feature="host"))})
+        }
+        Target::Windows => {
+            if !WINDOWS_NATIVE {
+                missing.push("x64 Windows with the MSVC Rust toolchain");
+            }
+            let linker = WINDOWS_NATIVE && rust.is_some() && windows_linker_ready()?;
+            if WINDOWS_NATIVE && !linker {
+                missing.push("MSVC C++ Build Tools and Windows SDK");
+            }
+            let tar = WINDOWS_NATIVE
+                .then(|| output(Path::new("tar.exe"), &["--version"]))
+                .flatten();
+            if WINDOWS_NATIVE && tar.is_none() {
+                missing.push("Windows tar.exe");
+            }
+            json!({"target":"windows","build_target":WINDOWS_TARGET,"native":WINDOWS_NATIVE,
+                "linker_ready":linker,"tar":tar,"runtime_host":cfg!(all(windows,feature="host"))})
         }
         Target::Switch => {
             let nightly = output(Path::new("rustc"), &["+nightly", "-V"]);

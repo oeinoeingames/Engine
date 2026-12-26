@@ -121,16 +121,25 @@ pub fn views() -> [(&'static str, engine::scene::DebugView); 14] {
     ]
 }
 
-#[cfg(all(target_os = "macos", feature = "host"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "host"))]
 pub(crate) struct Paths {
     pub png: Option<std::ffi::CString>,
     pub pfm: Option<std::ffi::CString>,
     pub trace: Option<std::ffi::CString>,
 }
-#[cfg(all(target_os = "macos", feature = "host"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "host"))]
 impl Paths {
     pub fn new(capture: Option<&std::path::Path>, settings: &Settings) -> Result<Self> {
-        let c = |p: &std::path::Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());
+        let c = |p: &std::path::Path| -> Result<_> {
+            #[cfg(windows)]
+            let bytes = p
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("capture path must be valid Unicode"))?
+                .as_bytes();
+            #[cfg(not(windows))]
+            let bytes = p.as_os_str().as_encoded_bytes();
+            Ok(std::ffi::CString::new(bytes)?)
+        };
         Ok(Self {
             png: capture.map(c).transpose()?,
             pfm: settings.hdr_capture.as_deref().map(c).transpose()?,

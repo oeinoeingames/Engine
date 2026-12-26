@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "kind": "waystone",
+  "properties": {
+    "size": [
+      24,
+      24
+    ]
+  }
+}

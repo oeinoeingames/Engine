@@ -1,0 +1,141 @@
+{
+  "version": 2,
+  "seed": 0,
+  "ticks": 395,
+  "events": [
+    {
+      "sample": 800,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 1600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 4000,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 4800,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 8000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 77600,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 86400,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 119200,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 122400,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 137600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 142400,
+      "action": 1,
+      "value": 32767
+    },
+    {
+      "sample": 157600,
+      "action": 1,
+      "value": 0
+    },
+    {
+      "sample": 162400,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 219200,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 222400,
+      "action": 1,
+      "value": 32767
+    },
+    {
+      "sample": 232800,
+      "action": 1,
+      "value": 0
+    },
+    {
+      "sample": 238400,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 248800,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 254400,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 300000,
+      "action": 4,
+      "value": 0
+    }
+  ],
+  "checks": [
+    {
+      "tick": 0,
+      "expect": {
+        "screen": "title",
+        "can_continue": true,
+        "text_scale": 1.5,
+        "music_volume": 0.8999999761581421,
+        "effects_volume": 0.8999999761581421
+      }
+    },
+    {
+      "tick": 6,
+      "expect": {
+        "screen": "playing",
+        "scene": "moss-court",
+        "sparks": 1,
+        "position": [
+          212,
+          112
+        ]
+      }
+    },
+    {
+      "tick": 395,
+      "expect": {
+        "screen": "results",
+        "scene": "tidal-garden",
+        "sparks": 4,
+        "completed": 2,
+        "can_continue": false
+      }
+    }
+  ]
+}

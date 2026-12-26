@@ -18,6 +18,7 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
             !hardware_check && !only_2d,
             "custom Rust games select features in Cargo.toml and provide their own hardware tests"
         );
+        validate_levels(dir)?;
         return package::rust_game(dir, target, &out);
     }
     let dir = dir.canonicalize()?;
@@ -26,6 +27,7 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
     let package = spec
         .get("package")
         .context("expected a Rust game package")?;
+    let relay = package.get("metadata").and_then(|m| m.get("relay"));
     let name = package
         .get("name")
         .and_then(toml::Value::as_str)
@@ -44,11 +46,18 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
     let interactive = matches!(&command, Cmd::Run(a) if !a.headless && !a.offscreen && a.script.is_none() && a.ticks.is_none() && a.capture.is_none() && a.capture_frame.is_none());
     let mut args = match command {
         Cmd::Validate { target } => {
+            validate_levels(&dir)?;
             match target {
                 Target::Pak => bail!("standalone Rust games own their assets"),
                 Target::Macos => package::execute(
                     cargo
                         .args(["check", "--bin", name, "--lib", "--target-dir"])
+                        .arg(&build),
+                )?,
+                Target::Windows => package::execute(
+                    cargo
+                        .args(["check", "--target", package::WINDOWS_TARGET])
+                        .args(["--bin", name, "--lib", "--target-dir"])
                         .arg(&build),
                 )?,
                 Target::Switch => package::execute(
@@ -68,8 +77,18 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
         Cmd::Run(options) => options,
         _ => bail!("use engine validate, run, build, test or replay for a Rust SDK project"),
     };
-    ensure!(!args.device && !args.hide_ui && !args.mute && args.save.is_none() && args.storage_dir.is_none() && args.audio_frames.is_none() && args.wav.is_none() && args.frames.is_none(),
-        "supported SDK options are --headless, --offscreen, --script, --ticks, --seed, --record, --capture, --capture-frame");
+    ensure!(!args.device && !args.hide_ui && !args.mute && args.save.is_none() && args.audio_frames.is_none() && args.wav.is_none() && args.frames.is_none(),
+        "supported SDK options are --headless, --offscreen, --script, --ticks, --seed, --record, --capture, --capture-frame and opt-in --storage-dir");
+    if let Some(path) = &args.storage_dir {
+        ensure!(
+            relay
+                .and_then(|m| m.get("test_storage"))
+                .and_then(toml::Value::as_bool)
+                == Some(true),
+            "--storage-dir requires package.metadata.relay.test_storage = true for an SDK game"
+        );
+        cargo.env("RELAY_STORAGE_DIR", std::path::absolute(path)?);
+    }
     cargo.args(["run", "--quiet"]);
     if args.profiler.profile.is_some() && !cfg!(debug_assertions) {
         cargo.arg("--release");
@@ -95,9 +114,7 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
         package::execute(&mut cargo)?;
         return Ok(json!({"passed":true,"package":name,"template":"rust"}));
     }
-    let default = package
-        .get("metadata")
-        .and_then(|m| m.get("relay"))
+    let default = relay
         .and_then(|m| m.get("test_trace"))
         .and_then(toml::Value::as_str)
         .context(
@@ -119,7 +136,7 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
         trace.ticks = ticks;
         trace
             .events
-            .retain(|e| e.sample <= u64::from(ticks) * engine::time::SAMPLES_PER_TICK);
+            .retain(|e| e.sample() <= u64::from(ticks) * engine::time::SAMPLES_PER_TICK);
         trace.checks.retain(|c| c.tick <= u64::from(ticks));
     }
     if let Some(seed) = args.seed {
@@ -158,7 +175,7 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
     });
     ensure!(
         capture.is_none() || !args.headless,
-        "a Rust game PNG capture requires Metal offscreen mode"
+        "an SDK game PNG capture requires offscreen mode"
     );
     let offscreen = args.offscreen || capture.is_some() || args.display.hdr_capture.is_some();
     args.display.resolve(&Default::default(), !offscreen)?;
@@ -243,9 +260,7 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
     if let (Some(tmp), Some(dir)) = (temp, args.profiler.profile) {
         if report["complete"] == true {
             let mut profile = crate::profile::load(tmp.path())?;
-            profile.title = package
-                .get("metadata")
-                .and_then(|m| m.get("relay"))
+            profile.title = relay
                 .and_then(|m| m.get("title"))
                 .and_then(toml::Value::as_str)
                 .unwrap_or(name)
@@ -288,4 +303,11 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
         report["complete"] = json!(false);
     }
     Ok(report)
+}
+
+fn validate_levels(project: &Path) -> Result<()> {
+    if crate::level::has_default_index(project) {
+        crate::level::check(project)?;
+    }
+    Ok(())
 }

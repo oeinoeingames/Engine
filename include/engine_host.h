@@ -5,14 +5,52 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define ENGINE_ABI 6
+#define ENGINE_ABI 7
 #define ENGINE_SAMPLE_RATE 48000
 #define ENGINE_MAX_INPUTS 64
 enum EngineAction {
     ENGINE_LANE_0 = 0, ENGINE_LANE_1, ENGINE_LANE_2, ENGINE_LANE_3,
     ENGINE_CONFIRM, ENGINE_BACK, ENGINE_PAUSE, ENGINE_TOGGLE_STAGE,
-    ENGINE_QUIT, ENGINE_SUSPEND, ENGINE_RESUME, ENGINE_TOGGLE_WALL
+    ENGINE_QUIT, ENGINE_SUSPEND, ENGINE_RESUME, ENGINE_TOGGLE_WALL,
+    /* Sent only with EngineOptions.keypad. */
+    ENGINE_DIGIT_0, ENGINE_DIGIT_9 = ENGINE_DIGIT_0 + 9, ENGINE_CONTROL,
+    ENGINE_MOVE_UP, ENGINE_MOVE_LEFT, ENGINE_MOVE_DOWN, ENGINE_MOVE_RIGHT,
+    ENGINE_TURN_LEFT, ENGINE_TURN_RIGHT
 };
+/* UI events share the event timeline. Pointer id in bits 8..23 (0 for mouse).
+   pressed packs normalized x in low 16 bits and y in high 16, origin top left.
+   Resize packs physical width and height instead. */
+enum EngineUiEvent {
+    ENGINE_UI_MOVE = 0x1000000, ENGINE_UI_DOWN, ENGINE_UI_UP, ENGINE_UI_CANCEL,
+    ENGINE_UI_LEFT, ENGINE_UI_RIGHT, ENGINE_UI_UPWARD, ENGINE_UI_DOWNWARD,
+    ENGINE_UI_ACTIVATE, ENGINE_UI_RESIZE,
+    /* Signed 16-bit relative motion in points, x low and y (down) high. */
+    ENGINE_UI_LOOK
+};
+/* Opt-in physical input. Key codes are USB HID keyboard-page usages.
+   For pad events the device ID is in bits 8..15 (2 through 5).
+   Axis values are signed 16-bit in pressed, with positive Y up and triggers
+   at 0..32767. Keyboard (device 0) and mouse (device 1) are implicit. */
+enum EnginePhysicalEvent {
+    ENGINE_PHYSICAL_KEY = 0x02000000,
+    ENGINE_PHYSICAL_MOUSE = 0x02010000,
+    ENGINE_PHYSICAL_PAD_BUTTON = 0x02020000,
+    ENGINE_PHYSICAL_PAD_AXIS = 0x02030000,
+    ENGINE_PHYSICAL_CONNECTED = 0x02040000,
+    ENGINE_PHYSICAL_DISCONNECTED = 0x02050000,
+    ENGINE_PHYSICAL_RESET = 0x02060000
+};
+enum EnginePhysicalPadButton {
+    ENGINE_PAD_SOUTH, ENGINE_PAD_EAST, ENGINE_PAD_WEST, ENGINE_PAD_NORTH,
+    ENGINE_PAD_LEFT_SHOULDER, ENGINE_PAD_RIGHT_SHOULDER, ENGINE_PAD_BACK, ENGINE_PAD_START,
+    ENGINE_PAD_LEFT_STICK, ENGINE_PAD_RIGHT_STICK, ENGINE_PAD_UP, ENGINE_PAD_DOWN,
+    ENGINE_PAD_LEFT, ENGINE_PAD_RIGHT, ENGINE_PAD_BUTTON_COUNT
+};
+enum EnginePhysicalPadAxis {
+    ENGINE_PAD_LEFT_X, ENGINE_PAD_LEFT_Y, ENGINE_PAD_RIGHT_X, ENGINE_PAD_RIGHT_Y,
+    ENGINE_PAD_LEFT_TRIGGER, ENGINE_PAD_RIGHT_TRIGGER, ENGINE_PAD_AXIS_COUNT
+};
+#define ENGINE_PHYSICAL_PAD_COUNT 4
 typedef struct EngineEvent {
     uint64_t time_ns; /* monotonic, same origin as now_ns and playback_ns */
     uint32_t action, pressed;
@@ -25,7 +63,8 @@ typedef struct EngineVertex {
     float albedo[3], emissive;
     float tangent[3], handedness;
     /* mapped: 0 off, 1 whole repeat, 2/3 tile repeat/clamp,
-       4/5 tile repeat/clamp with XY normal and ambient visibility in B */
+       4/5 tile repeat/clamp with XY normal and ambient visibility in B,
+       6 planar reflection tile (Metal wave time in tangent.x) */
     float uv[2], mapped, occlusion;
     float uv_rect[4]; /* normalized atlas xy origin + zw span */
     float emission[3], alpha_cutoff; /* RGB additive radiance. 0 cutoff = opaque. */
@@ -34,6 +73,7 @@ typedef struct EnginePointLight {
     float position[3], radius;
     float color[3], intensity;
 } EnginePointLight;
+enum EngineAntiAliasing { ENGINE_AA_OFF=0, ENGINE_AA_FXAA=1, ENGINE_AA_MSAA_2X=2, ENGINE_AA_MSAA_4X=4 };
 typedef struct EngineScene {
     const EngineVertex *vertices;
     uint32_t vertex_count; /* zero disables the 3D pass */
@@ -41,7 +81,7 @@ typedef struct EngineScene {
     float view_projection[16], light_view_projection[16];
     float eye[3], ambient;
     float to_light[3], intensity;
-    float light_color[3], reserved;
+    float light_color[3], reserved; /* EngineAntiAliasing, 0 default */
     float clear_rgb[3], pad; /* sRGB */
     EnginePointLight points[2];
 } EngineScene;
@@ -82,6 +122,53 @@ enum EngineDebugView {
     ENGINE_VIEW_METALLIC, ENGINE_VIEW_UV, ENGINE_VIEW_DEPTH, ENGINE_VIEW_SHADOW,
     ENGINE_VIEW_REFLECTION, ENGINE_VIEW_EMISSION, ENGINE_VIEW_OCCLUSION
 };
+/* KEYS: digits, Control, WASD and Q/E replace the lane keys. F sends TOGGLE_WALL.
+   LOOK: with ui, hide and hold the pointer while active and send ENGINE_UI_LOOK. */
+enum EngineKeypad {
+    ENGINE_KEYPAD_KEYS = 1, ENGINE_KEYPAD_LOOK = 2, ENGINE_KEYPAD_PHYSICAL = 4
+};
+enum EngineCursor {
+    ENGINE_CURSOR_ARROW, ENGINE_CURSOR_HAND, ENGINE_CURSOR_IBEAM, ENGINE_CURSOR_CROSSHAIR,
+    ENGINE_CURSOR_RESIZE_HORIZONTAL, ENGINE_CURSOR_RESIZE_VERTICAL, ENGINE_CURSOR_HIDDEN
+};
+#if defined(_WIN32) || defined(__APPLE__)
+/* Set the client-area cursor during the main-thread update callback. */
+void engine_host_set_cursor(uint32_t cursor);
+/* Set the mouse-look capture preference during the main-thread update callback. */
+void engine_host_set_pointer_captured(uint32_t captured);
+/* Set a fixed internal render extent for the live desktop window, or 0,0 for
+   the host default. Requests are accepted during the update callback only. */
+void engine_host_set_render_resolution(uint32_t width, uint32_t height);
+static inline int engine_host_render_resolution_valid(uint32_t width, uint32_t height) {
+    return (width == 0 && height == 0) ||
+           (width == 960 && height == 540) ||
+           (width == 1280 && height == 720) ||
+           (width == 1920 && height == 1080) ||
+           (width == 2560 && height == 1440) ||
+           (width == 3840 && height == 2160);
+}
+typedef struct EngineRenderViewport {
+    uint32_t x, y, width, height;
+} EngineRenderViewport;
+/* Aspect-fit the fixed render extent in the window's native drawable.
+   Zero render dimensions describe the full native drawable. */
+static inline EngineRenderViewport engine_host_render_viewport(
+    uint32_t draw_width, uint32_t draw_height, uint32_t render_width, uint32_t render_height
+) {
+    EngineRenderViewport result = {0, 0, draw_width, draw_height};
+    if (!draw_width || !draw_height || !render_width || !render_height) return result;
+    if ((uint64_t)draw_width * render_height > (uint64_t)draw_height * render_width) {
+        result.width = (uint32_t)((uint64_t)draw_height * render_width / render_height);
+        if (!result.width) result.width = 1;
+        result.x = (draw_width - result.width) / 2;
+    } else {
+        result.height = (uint32_t)((uint64_t)draw_width * render_height / render_width);
+        if (!result.height) result.height = 1;
+        result.y = (draw_height - result.height) / 2;
+    }
+    return result;
+}
+#endif
 enum EngineHDR { ENGINE_HDR_SDR, ENGINE_HDR_AUTO, ENGINE_HDR_ON };
 enum EngineOutput { ENGINE_OUTPUT_SDR, ENGINE_OUTPUT_EDR, ENGINE_OUTPUT_FLOAT };
 /* Optional pre-zeroed per-frame capture, indexed by submitted frame, 0-based.
@@ -99,7 +186,7 @@ typedef struct EngineOptions {
     uint32_t max_frames; /* 0 until quit */
     uint32_t audio_frames; /* requested block e.g. 128 */
     const char *title;
-    const char *capture_path; /* macOS optional final GPU readback PNG */
+    const char *capture_path; /* optional final PNG readback */
     uint32_t offscreen; /* 0 interactive, 1 virtual 60 Hz, 2 inactive live device test */
     uint32_t capture_frame_plus_one; /* virtual host, zero means final */
     EngineSample *samples; /* NULL disables per-frame profiling */
@@ -109,6 +196,8 @@ typedef struct EngineOptions {
     uint32_t split_passes; /* opt-in, measure separate GPU passes */
     const char *hdr_capture_path; /* optional PFM RGB float32 linear readback */
     const char *metal_trace_path; /* optional .gputrace on macOS */
+    uint32_t ui; /* opt-in pointer, navigation and viewport events */
+    uint32_t keypad; /* EngineKeypad bits. KEYS and LOOK require a desktop host. */
 } EngineOptions;
 typedef struct EngineStats {
     uint64_t frames, audio_frames, underruns, input_drops;
@@ -120,6 +209,11 @@ typedef struct EngineStats {
 } EngineStats;
 /* Defined by each platform. Synchronous. Stop audio callbacks before returning. */
 int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, EngineStats *stats);
+#if defined(__APPLE__)
+/* Prime the live render extent before the first update and drawable. */
+int32_t engine_host_run_with_resolution(const EngineApp *app, const EngineOptions *options,
+                                        EngineStats *stats, uint32_t width, uint32_t height);
+#endif
 /* Defined by crates/game for the devkitPro entry point. Starts and runs the host. */
 int32_t engine_main(int argc, char **argv);
 #ifdef __cplusplus

@@ -265,9 +265,10 @@ pub enum Button {
     Resume,
     ToggleWall,
 }
-impl From<Action> for Button {
-    fn from(a: Action) -> Self {
-        match a {
+impl TryFrom<Action> for Button {
+    type Error = ();
+    fn try_from(a: Action) -> Result<Self, ()> {
+        Ok(match a {
             Action::Lane0 => Self::Lane0,
             Action::Lane1 => Self::Lane1,
             Action::Lane2 => Self::Lane2,
@@ -280,7 +281,8 @@ impl From<Action> for Button {
             Action::Suspend => Self::Suspend,
             Action::Resume => Self::Resume,
             Action::ToggleWall => Self::ToggleWall,
-        }
+            _ => return Err(()),
+        })
     }
 }
 impl Button {

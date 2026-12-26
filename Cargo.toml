@@ -1,6 +1,20 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/engine-cli", "crates/game", "crates/scene", "crates/audio", "examples/signal-run", "examples/latency-probe", "examples/lan-rooms", "examples/observatory"]
+members = [
+    "crates/engine",
+    "crates/engine-cli",
+    "crates/game",
+    "crates/scene",
+    "crates/audio",
+    "examples/signal-run",
+    "examples/latency-probe",
+    "examples/lan-rooms",
+    "examples/observatory",
+    "examples/alpine",
+    "examples/ui-gallery",
+    "examples/lantern-trail",
+    "examples/prism-vault",
+]
 default-members = ["crates/engine-cli"]
 
 [workspace.package]

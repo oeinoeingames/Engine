@@ -426,10 +426,10 @@ pub fn create(headless: bool, local_test: bool) -> (Runtime<Lobby>, AudioRendere
         lobby,
         World::default(),
         Mixer::new(profile),
-        (!headless).then(|| Canvas::new(640, 360).unwrap()),
+        (!headless).then(|| Canvas::scaled(640, 360, 2).unwrap()),
     )
 }
-#[cfg(any(target_os = "macos", target_os = "none"))]
+#[cfg(any(target_os = "macos", windows, target_os = "none"))]
 pub fn run() -> core::result::Result<(), i32> {
     let (mut app, mut audio) = create(false, false);
     engine::host::run(

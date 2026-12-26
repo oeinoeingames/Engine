@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "kind": "ember",
+  "properties": {
+    "size": [
+      18,
+      18
+    ]
+  }
+}

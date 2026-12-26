@@ -1,0 +1,16 @@
+{
+ "version":1,"ticks":60,"seed":7,
+ "events":[
+  {"sample":8000,"action":"pause"},
+  {"sample":8800,"action":"pause","down":false},
+  {"sample":16000,"action":"lane3"},
+  {"sample":24000,"action":"lane3","down":false},
+  {"sample":32000,"action":"confirm"}
+ ],
+ "checks":[
+  {"tick":0,"expect":{"time":0,"paused":false,"pan":0}},
+  {"tick":18,"expect":{"time":9,"paused":true}},
+  {"tick":35,"expect":{"pan":10,"paused":true}},
+  {"tick":60,"expect":{"pan":0,"paused":false,"time":20}}
+ ]
+}

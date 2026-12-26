@@ -11,21 +11,35 @@ fn main() {
         "build-lib",
         "-O",
         "ReleaseFast",
-        "-fPIC",
         "-fno-compiler-rt",
         "-ffunction-sections",
         "-j2",
     ]);
+    let windows = target.contains("-windows-");
+    let msvc = target.ends_with("-msvc");
+    if !windows {
+        compiler.arg("-fPIC");
+    }
     // Keep machine-specific Zig cache and source paths out of release artifacts.
     if env::var("PROFILE").as_deref() == Ok("release") {
         compiler.arg("-fstrip");
     }
     if target == "aarch64-unknown-none" {
         compiler.args(["-target", "aarch64-freestanding", "-mcpu=cortex_a57"]);
+    } else if target == "aarch64-linux-android" {
+        compiler.args(["-target", "aarch64-linux-android"]);
+    } else if windows {
+        let (arch, _) = target.split_once('-').unwrap();
+        let abi = if msvc { "msvc" } else { "gnu" };
+        compiler.args(["-target", &format!("{arch}-windows-{abi}")]);
     } else if target != env::var("HOST").unwrap() {
         panic!("Unsupported cross target {target}");
     }
-    let archive = out.join("libengine_core.a");
+    let archive = out.join(if msvc {
+        "engine_core.lib"
+    } else {
+        "libengine_core.a"
+    });
     let status = compiler
         .arg(&source)
         .arg(format!("-femit-bin={}", archive.display()))
@@ -36,7 +50,31 @@ fn main() {
     println!("cargo:rerun-if-changed={}", source.display());
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=engine_core");
-    if target.ends_with("apple-darwin") && env::var_os("CARGO_FEATURE_HOST").is_some() {
+    if env::var_os("CARGO_FEATURE_HOST").is_none() {
+        return;
+    }
+    if windows {
+        let dir = root.join("platform/windows");
+        let sources = [dir.join("engine_host.c"), dir.join("audio.c")];
+        let headers = [
+            dir.join("audio.h"),
+            dir.join("renderer.h"),
+            root.join("include/engine_host.h"),
+        ];
+        for path in sources.iter().chain(&headers) {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        cc::Build::new()
+            .files(sources)
+            .include(root.join("include"))
+            .define("_WIN32_WINNT", "0x0a00")
+            .flag_if_supported("/std:c11")
+            .flag_if_supported("-std=c11")
+            .compile("engine_host");
+        for lib in ["user32", "ole32", "avrt", "psapi", "xinput9_1_0"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    } else if target.ends_with("apple-darwin") {
         let dir = root.join("platform/macos");
         println!("cargo:rerun-if-changed={}", dir.display());
         println!(
@@ -65,6 +103,7 @@ fn main() {
             "CoreGraphics",
             "ImageIO",
             "CoreVideo",
+            "GameController",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

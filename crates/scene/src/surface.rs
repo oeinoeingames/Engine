@@ -81,6 +81,11 @@ impl SurfaceMaps {
             key: key.max(1),
         })
     }
+    /// Recover the atlas allocation for a second baking pass without
+    /// retaining duplicate textures. Rebuilding computes a new revision key.
+    pub fn into_channels(self) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
+        (self.color, self.normal, self.aux)
+    }
     pub fn width(&self) -> u32 {
         self.width
     }

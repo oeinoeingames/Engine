@@ -369,6 +369,10 @@ pub struct SceneBuilder {
 }
 
 impl SceneBuilder {
+    /// Retained across begin() calls.
+    pub fn set_anti_aliasing(&mut self, mode: crate::AntiAliasing) {
+        self.frame.set_anti_aliasing(mode);
+    }
     pub fn with_capacity(vertex_count: usize) -> Self {
         Self {
             vertices: Vec::with_capacity(vertex_count),
@@ -385,6 +389,7 @@ impl SceneBuilder {
     ) {
         self.vertices.clear();
         self.frame = EngineScene {
+            reserved: self.frame.reserved,
             shadow_size: light.shadow_size(),
             view_projection: camera.view_projection().to_cols_array(),
             light_view_projection: light.view_projection().to_cols_array(),

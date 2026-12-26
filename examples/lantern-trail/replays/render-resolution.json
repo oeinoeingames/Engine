@@ -1,0 +1,194 @@
+{
+  "version": 2,
+  "seed": 0,
+  "ticks": 145,
+  "events": [
+    {
+      "sample": 800,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 1600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 3200,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 4000,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 5600,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 6400,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 8000,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 8800,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 10400,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 11200,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 12800,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 13600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 15200,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 16000,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 28000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 28800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 44000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 44800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 60000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 60800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 76000,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 76800,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 92000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 92800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 108000,
+      "action": 6,
+      "value": 32767
+    },
+    {
+      "sample": 108800,
+      "action": 6,
+      "value": 0
+    }
+  ],
+  "checks": [
+    {
+      "tick": 0,
+      "expect": {
+        "screen": "title",
+        "render_resolution": "720p"
+      }
+    },
+    {
+      "tick": 20,
+      "expect": {
+        "screen": "settings"
+      }
+    },
+    {
+      "tick": 40,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "1080p"
+      }
+    },
+    {
+      "tick": 60,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "1440p"
+      }
+    },
+    {
+      "tick": 80,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "2160p"
+      }
+    },
+    {
+      "tick": 100,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "540p"
+      }
+    },
+    {
+      "tick": 120,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "720p"
+      }
+    },
+    {
+      "tick": 145,
+      "expect": {
+        "screen": "title",
+        "render_resolution": "720p"
+      }
+    }
+  ]
+}

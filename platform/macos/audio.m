@@ -65,6 +65,7 @@ OSStatus mac_audio_render(void *user, AudioUnitRenderActionFlags *flags,
         ? mac_clock_ns(state->clock, timestamp->mHostTime)
         : mac_now_ns(state->clock) + mac_samples_ns(frames);
     playback += state->latencyNS;
+    playback = MAX(playback, state->nextPlaybackNS);
 
     float *pcm = buffers->mBuffers[0].mData;
     for (UInt32 offset = 0; offset < frames;) {
@@ -74,6 +75,7 @@ OSStatus mac_audio_render(void *user, AudioUnitRenderActionFlags *flags,
         if (state->profile) record_audio(state->profile, start, mac_now_ns(state->clock), count);
         offset += count;
     }
+    state->nextPlaybackNS = playback + mac_samples_ns(frames);
     atomic_fetch_add_explicit(&state->frames, frames, memory_order_relaxed);
     return noErr;
 }
@@ -159,6 +161,7 @@ static uint64_t output_latency(AudioUnit unit, AudioDeviceID device) {
     AudioObjectPropertyListenerBlock _changeListener;
     MacAudioContext _audio;
     BOOL _running;
+    BOOL _silent;
 }
 
 - (instancetype)initWithApp:(const EngineApp *)app block:(uint32_t)block clock:(MacClock)clock {
@@ -210,13 +213,16 @@ static uint64_t output_latency(AudioUnit unit, AudioDeviceID device) {
     atomic_store_explicit(&profile->read, read, memory_order_release);
 }
 
-- (BOOL)start {
-    if (!_audio.mix || _running) return YES;
+- (BOOL)startRequiringDevice:(BOOL)requireDevice {
+    if (!_audio.mix) return !requireDevice;
+    if (_running) return YES;
+    _silent = NO;
     _needsRestart = NO;
     _device = default_device();
     if (_device == kAudioObjectUnknown) {
         fprintf(stderr, "macOS Core Audio has no default output device\n");
-        return NO;
+        _silent = !requireDevice;
+        return _silent;
     }
     const AudioObjectPropertyAddress *properties[] = {&NominalRate, &DeviceAlive, &BufferSize};
     for (NSUInteger i = 0; i < sizeof(properties) / sizeof(*properties); ++i) {
@@ -258,13 +264,34 @@ static uint64_t output_latency(AudioUnit unit, AudioDeviceID device) {
     if (status != noErr) {
         fprintf(stderr, "macOS Core Audio setup failed (%d)\n", (int)status);
         [self stop];
-        return NO;
+        _silent = !requireDevice;
+        return _silent;
     }
     _running = YES;
     return YES;
 }
 
+- (void)mixSilentlyThrough:(uint64_t)timeNS {
+    if (!_silent) return;
+    // CoreAudio has already stopped. Advance the mixer on the owner thread
+    // while its default-device listener waits for an output to return.
+    const uint64_t catchUp = UINT64_C(100000000);
+    if (!_audio.nextPlaybackNS || timeNS - MIN(timeNS, _audio.nextPlaybackNS) > catchUp)
+        _audio.nextPlaybackNS = timeNS;
+    float pcm[480 * 2] = {0};
+    while (_audio.nextPlaybackNS <= timeNS) {
+        uint64_t at = _audio.nextPlaybackNS;
+        uint32_t frames = (uint32_t)MIN(_audio.block, MIN(480, 1 + (timeNS - at) * ENGINE_SAMPLE_RATE / 1000000000));
+        uint64_t start = _audio.profile ? mac_now_ns(_audio.clock) : 0;
+        _audio.mix(_audio.user, pcm, frames, at);
+        if (_audio.profile) record_audio(_audio.profile, start, mac_now_ns(_audio.clock), frames);
+        _audio.nextPlaybackNS += mac_samples_ns(frames);
+        atomic_fetch_add_explicit(&_audio.frames, frames, memory_order_relaxed);
+    }
+}
+
 - (void)stop {
+    _silent = NO;
     if (_unit) {
         if (_running) AudioOutputUnitStop(_unit);
         AudioUnitUninitialize(_unit);

@@ -14,23 +14,25 @@ APPS = (
     "Night Relay.app", "stage/Night Relay.app", "lean/Night Relay.app",
     "sdk/Signal Run.app", "sdk/Latency Probe.app", "sdk/LAN Rooms.app",
     "orrery/Orrery.app", "sdk/Observatory.app",
+    "sdk/Alpine.app", "sdk/UI Gallery.app",
+    "sdk/Lantern Trail.app", "sdk/Prism Vault.app",
 )
 
 
 def sources():
-    for name in ("Cargo.toml", "Cargo.lock", ".gitignore", "engine", "README.md", "ARCHITECTURE.md", "AGENTS.md"):
+    for name in ("Cargo.toml", "Cargo.lock", ".gitignore", "engine", "engine.cmd", "README.md", "ARCHITECTURE.md", "AGENTS.md"):
         yield ROOT/name
-    for name in ("crates", "include", "runtime", "platform", "examples", "tests", "scripts", "schemas", "docs"):
+    for name in ("crates", "include", "runtime", "platform", "examples", "tests", "scripts", "schemas", "docs", "tools"):
         for path in sorted((ROOT/name).rglob("*")):
             if any(component in {"__pycache__", "target", ".zig-cache", "build"}
                    or component.startswith("build-") for component in path.relative_to(ROOT).parts[:-1]):
                 continue
             if path.is_symlink() or not path.is_file():
                 continue
-            if path.name in {"Makefile", ".gitignore"} or path.suffix in {
-                ".md", ".rs", ".toml", ".zig", ".py", ".sh", ".json", ".h", ".c", ".m",
-                ".inc", ".vert", ".frag", ".html", ".js", ".css", ".cjs",
-                ".png", ".rmodel", ".glb", ".gltf", ".mtl", ".obj", ".hdr", ".jpg", ".exr", ".bin",
+            if path.name in {"Makefile", ".gitignore", "OFL.txt"} or path.suffix in {
+                ".md", ".rs", ".toml", ".zig", ".py", ".sh", ".ps1", ".json", ".h", ".c", ".m",
+                ".inc", ".vert", ".frag", ".wgsl", ".html", ".js", ".css", ".cjs", ".mjs",
+                ".png", ".rmodel", ".glb", ".gltf", ".mtl", ".obj", ".hdr", ".jpg", ".exr", ".bin", ".ttf",
             }:
                 yield path
 
@@ -38,7 +40,8 @@ def sources():
 def apps():
     for name in APPS:
         app = DIST/name
-        for file in ("MacOS/engine", "Resources/Game.icns", "Info.plist", "_CodeSignature/CodeResources"):
+        for file in ("MacOS/engine", "Resources/Game.icns", "Resources/NanumGothic-OFL.txt",
+                     "Info.plist", "_CodeSignature/CodeResources"):
             if not (app/"Contents"/file).is_file():
                 raise FileNotFoundError(f"run scripts/package.sh macos before export: {app}/{file}")
         if not name.startswith("sdk/") and not (app/"Contents/Resources/game.pak").is_file():

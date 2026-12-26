@@ -7,6 +7,7 @@ mod environment;
 mod icon;
 mod import;
 mod inspect;
+mod level;
 #[cfg(feature = "3d")]
 mod model;
 #[cfg(feature = "3d")]
@@ -33,10 +34,10 @@ use std::{
 #[command(
     name = "engine",
     version,
-    about = "Build, play and verify a shared macOS / Switch game"
+    about = "Build, play and verify a shared macOS / Windows / Switch game"
 )]
 struct Cli {
-    /// Project directory containing engine.toml. Defaults to cwd or Night Relay.
+    /// Project directory containing engine.toml or an SDK Cargo.toml.
     #[arg(long, global = true, conflicts_with = "pak")]
     project: Option<PathBuf>,
     /// Read a compiled package instead of importing source files.
@@ -44,6 +45,9 @@ struct Cli {
     pak: Option<PathBuf>,
     #[arg(long, global = true)]
     json: bool,
+    /// Select the Windows graphics backend for interactive play.
+    #[arg(long, global = true, value_parser = ["auto", "vulkan", "dx12", "d3d12"])]
+    graphics_backend: Option<String>,
     #[command(flatten)]
     overrides: Overrides,
     #[command(subcommand)]
@@ -101,9 +105,11 @@ impl Overrides {
 #[derive(Copy, Clone, ValueEnum, PartialEq, Eq)]
 enum Target {
     Macos,
+    Windows,
     Switch,
     Pak,
 }
+const DESKTOP_TARGET: &str = if cfg!(windows) { "windows" } else { "macos" };
 #[derive(Copy, Clone, ValueEnum)]
 enum Template {
     /// A data-driven rhythm game.
@@ -128,6 +134,8 @@ enum Cmd {
     Storage(storage::Arguments),
     /// Discover LAN rooms, host a session or join a server.
     Net(network::Arguments),
+    /// Validate, watch or reimport level content.
+    Level(level::Arguments),
     /// Inspect, preview or cook a GLB, glTF or OBJ/MTL model.
     #[cfg(feature = "3d")]
     Model(model::Arguments),
@@ -138,7 +146,7 @@ enum Cmd {
         #[command(flatten)]
         options: RunArgs,
     },
-    /// Build an offline report from a Mac or Switch profile.
+    /// Build an offline report from an engine profile.
     Analyze(profile::Analyze),
     /// Compare two recordings and optionally apply CI performance limits.
     Compare(profile::Compare),
@@ -146,7 +154,7 @@ enum Cmd {
     Dump(profile::snapshot::Arguments),
     /// Inspect local toolchain availability without installing anything.
     Doctor {
-        #[arg(long, value_enum, default_value = "macos")]
+        #[arg(long, value_enum, default_value = DESKTOP_TARGET)]
         target: Target,
     },
     /// Print the versioned JSON Schema for an input document.
@@ -162,7 +170,7 @@ enum Cmd {
     },
     /// Validate all inputs, asset sizes and the memory budget.
     Validate {
-        #[arg(long, value_enum, default_value = "macos")]
+        #[arg(long, value_enum, default_value = DESKTOP_TARGET)]
         target: Target,
     },
     /// Run interactively or play inputs from --script.
@@ -182,7 +190,7 @@ enum Cmd {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
-    /// Produce a .pak, a native Mac application or a devkitPro NRO.
+    /// Produce a .pak, Mac application, Windows ZIP or devkitPro NRO.
     Build {
         #[arg(long, value_enum)]
         target: Target,
@@ -204,10 +212,10 @@ struct RunArgs {
     profiler: profile::ProfileSettings,
     #[arg(long, conflicts_with = "offscreen")]
     headless: bool,
-    /// Test real Mac display and audio callbacks with silent, timestamped synthetic input.
+    /// Test Windows or macOS graphics and audio devices with muted, timestamped input.
     #[arg(long, conflicts_with_all = ["offscreen","headless","wav","script","ticks","frames","capture","capture_frame"])]
     device: bool,
-    /// Use native Metal without creating a window or opening the audio device.
+    /// Render without a window or audio device (Metal on macOS, software on Windows).
     #[arg(long)]
     offscreen: bool,
     #[arg(long)]
@@ -220,7 +228,7 @@ struct RunArgs {
     /// Stop native presentation after this many frames.
     #[arg(long)]
     frames: Option<u32>,
-    /// Write a PNG. Use --offscreen for Metal, otherwise the software reference is used.
+    /// Write a PNG. Use --offscreen to render through the platform host.
     #[arg(long)]
     capture: Option<PathBuf>,
     /// Zero-based frame to capture while verifying the full replay.
@@ -258,6 +266,10 @@ fn sdk_root() -> Result<PathBuf> {
 }
 
 fn run(cli: Cli) -> Result<Value> {
+    if let Some(backend) = &cli.graphics_backend {
+        ensure!(cfg!(windows), "--graphics-backend requires Windows");
+        std::env::set_var("RELAY_GRAPHICS_BACKEND", backend);
+    }
     let overrides = &cli.overrides;
     let command = cli.command.unwrap_or_else(|| Cmd::Run(RunArgs::default()));
     let rust_project = cli
@@ -272,7 +284,7 @@ fn run(cli: Cli) -> Result<Value> {
             ensure!(options.profiler.profile.is_none(), "use profile --out DIR");
             options.profiler.profile = Some(out);
             if !options.device && !options.offscreen && !options.headless && options.wav.is_none() {
-                options.offscreen = cfg!(all(target_os = "macos", feature = "host"));
+                options.offscreen = cfg!(all(any(target_os = "macos", windows), feature = "host"));
             }
             if rust_project.is_none()
                 && !options.device
@@ -295,6 +307,10 @@ fn run(cli: Cli) -> Result<Value> {
     }
     if let Cmd::Storage(options) = command {
         return storage::run(options);
+    }
+    if let Cmd::Level(options) = command {
+        ensure!(cli.pak.is_none(), "level commands require a source project");
+        return level::run(cli.project.as_deref(), options, cli.json);
     }
     if let Cmd::Doctor { target } = command {
         return inspect::doctor(target);
@@ -372,6 +388,7 @@ fn run(cli: Cli) -> Result<Value> {
         | Cmd::Dump(_)
         | Cmd::Storage(_)
         | Cmd::Net(_)
+        | Cmd::Level(_)
         | Cmd::Doctor { .. } => unreachable!(),
         #[cfg(feature = "3d")]
         Cmd::Model(_) => unreachable!(),

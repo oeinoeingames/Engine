@@ -129,7 +129,9 @@ def packages():
     orrery = DIST/"orrery/Orrery.app/Contents/MacOS/engine"
     rooms = DIST/"sdk/LAN Rooms.app/Contents/MacOS/engine"
     observatory = DIST/"sdk/Observatory.app/Contents/MacOS/engine"
-    for exe in (GAME, STAGE, LEAN, orrery, rooms, observatory, DIST/"sdk/Signal Run.app/Contents/MacOS/engine",
+    alpine = DIST/"sdk/Alpine.app/Contents/MacOS/engine"
+    gallery = DIST/"sdk/UI Gallery.app/Contents/MacOS/engine"
+    for exe in (GAME, STAGE, LEAN, orrery, rooms, observatory, alpine, gallery, DIST/"sdk/Signal Run.app/Contents/MacOS/engine",
                 DIST/"sdk/Latency Probe.app/Contents/MacOS/engine"):
         output("codesign", "--verify", "--deep", "--strict", exe.parents[2])
         output("plutil", "-lint", exe.parents[1]/"Info.plist")
@@ -154,9 +156,11 @@ def packages():
                 result["metrics"]["audio_frames"] == 1776000 and result["metrics"]["frames"] == 2221 and
                 result["metrics"]["gpu_p95_ns"] > 0, result)
         verify_artwork(name+".png")
-    print("Checking packaged Observatory, LAN Rooms and Orrery", flush=True)
+    print("Checking packaged Alpine, UI Gallery, Observatory, LAN Rooms and Orrery", flush=True)
     run["lan-rooms"] = sdk_checks(rooms, "lan-rooms", "rooms", 3)
     run["observatory"] = sdk_checks(observatory, "observatory", "transit", 8)
+    run["alpine"] = sdk_checks(alpine, "alpine", "lake", 4)
+    run["ui-gallery"] = sdk_checks(gallery, "ui-gallery", "menu", 4)
     run["orrery"] = game(orrery, "test", "--offscreen", "--capture-frame", "136",
                          "--capture", PROOF/"orrery.png")
     verify_score(run["orrery"])

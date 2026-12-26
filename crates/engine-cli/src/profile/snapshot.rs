@@ -260,18 +260,41 @@ pub(super) fn render<'a>(
         .map_err(|e| anyhow::anyhow!("reference render failed ({e:?})"))
 }
 #[cfg(feature = "3d")]
-fn combine(bg: &mut [u8], w: u32, h: u32, overlay: &(u32, u32, Vec<u8>)) {
+pub(crate) fn combine(bg: &mut [u8], w: u32, h: u32, overlay: (u32, u32, &[u8])) {
     let (ow, oh, rgba) = overlay;
+    // Average premultiplied coverage so a 720p glyph survives a 360p capture.
+    // Upscaling selects a single texel on each enlarged axis.
     for (index, pixel) in bg.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (index as u32 % w, index as u32 / w);
-        let src = ((x * ow / w + y * oh / h * ow) * 4) as usize;
-        let fg = &rgba[src..src + 4];
-        let a = fg[3] as u32;
+        let (x0, y0) = (x * ow / w, y * oh / h);
+        let x1 = ((x + 1) * ow / w).max(x0 + 1);
+        let y1 = ((y + 1) * oh / h).max(y0 + 1);
+        let total = u64::from((x1 - x0) * (y1 - y0)) * 255;
+        let mut alpha = 0;
+        let mut rgb = [0u64; 3];
+        for row in y0..y1 {
+            for col in x0..x1 {
+                let src = ((col + row * ow) * 4) as usize;
+                let a = u64::from(rgba[src + 3]);
+                alpha += a;
+                for c in 0..3 {
+                    rgb[c] += u64::from(rgba[src + c]) * a;
+                }
+            }
+        }
         for c in 0..3 {
-            pixel[c] = ((u32::from(fg[c]) * a + u32::from(pixel[c]) * (255 - a) + 127) / 255) as u8;
+            pixel[c] = ((rgb[c] + u64::from(pixel[c]) * (total - alpha) + total / 2) / total) as u8;
         }
         pixel[3] = 255;
     }
+}
+#[cfg(all(test, feature = "3d"))]
+#[test]
+fn overlay_downsampling_preserves_coverage() {
+    let mut bg = [0, 0, 255, 255];
+    let rgba = [255, 0, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0];
+    combine(&mut bg, 1, 1, (2, 2, &rgba));
+    assert_eq!(bg, [64, 0, 191, 255]);
 }
 pub(crate) fn run(args: Arguments) -> Result<Value> {
     match args.action {
@@ -361,7 +384,7 @@ pub(crate) fn run(args: Arguments) -> Result<Value> {
                 let mut r = engine::scene::ReferenceRenderer::default();
                 let mut pixels = render(&f, &mut r, mode, width, h, exposure_ev)?.to_vec();
                 if let Some(layer) = f.overlay.as_ref().filter(|_| !hide_ui && view == "lit") {
-                    combine(&mut pixels, width, h, layer);
+                    combine(&mut pixels, width, h, (layer.0, layer.1, &layer.2));
                 }
                 import::write_png(&capture, width, h, &pixels)?;
                 return Ok(json!({"passed":true,"frame":f.index,"view":view,"capture":capture}));

@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "seed": 0,
+  "ticks": 30,
+  "events": [],
+  "checks": [
+    {
+      "tick": 0,
+      "expect": {
+        "screen": "title",
+        "render_resolution": "1440p"
+      }
+    },
+    {
+      "tick": 30,
+      "expect": {
+        "screen": "title",
+        "render_resolution": "1440p"
+      }
+    }
+  ]
+}

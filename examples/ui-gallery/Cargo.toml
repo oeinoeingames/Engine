@@ -1,0 +1,19 @@
+[package]
+name = "ui-gallery"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib","staticlib"]
+
+[package.metadata.relay]
+title = "UI Gallery"
+only_2d = true
+test_trace = "replays/menu.json"
+
+[dependencies]
+libm = "0.2"
+engine = { path = "../../crates/engine", default-features = false, features = ["host"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }

@@ -124,6 +124,11 @@ pub fn summary(p: &Profile) -> Value {
         if key == "process_bytes" {
             peak = peak.max(p.process_peak_bytes);
         }
+        if key == "gpu_ns" && values.iter().any(|&ns| ns > 0) {
+            // Delayed or unavailable readbacks leave zero rows in the trace.
+            // A GPU percentile uses only completed measurements.
+            values.retain(|&ns| ns > 0);
+        }
         metrics[key] = describe(&mut values);
         if !metrics[key].is_null() {
             metrics[key]["max_all"] = peak.into();

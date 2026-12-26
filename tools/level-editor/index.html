@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay Level Editor</title>
+  <link rel="stylesheet" href="/editor.css">
+  <script type="module" src="/editor.js"></script>
+</head>
+<body>
+  <header class="app-bar">
+    <div class="identity"><span class="logo" aria-hidden="true">◆</span><div><h1>Level Editor</h1><p id="project">Connecting to project</p></div></div>
+    <div class="actions">
+      <button id="undo" title="Undo (Ctrl/⌘ Z)" aria-label="Undo" disabled>↶</button>
+      <button id="redo" title="Redo (Ctrl/⌘ Shift Z)" aria-label="Redo" disabled>↷</button>
+      <button id="check" disabled>Validate</button>
+      <button id="reimport" disabled>Reimport assets</button>
+      <button id="save" class="primary" title="Save scene (Ctrl/⌘ S)" disabled>Save scene</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <aside class="outliner" aria-label="Project scenes and objects">
+      <section><h2>Scenes</h2><div id="scenes"></div></section>
+      <section class="object-section"><h2>Scene tree <span id="count"></span></h2><div id="objects"></div></section>
+    </aside>
+    <main class="stage">
+      <div class="stage-bar">
+        <div><h2 id="scene-title">Scene preview</h2><p id="scene-path"></p></div>
+        <div class="actions">
+          <label class="toggle"><input id="snap" type="checkbox" checked> Snap</label>
+          <label class="inline"><span>View</span><select id="view" aria-label="View"></select></label>
+          <button id="fit">Fit</button>
+        </div>
+      </div>
+      <div class="viewport">
+        <canvas id="preview" tabindex="0" aria-label="Scene preview. Drag an object to move it, use arrow keys to move the selected object, or scroll to zoom."></canvas>
+        <div id="empty-preview" class="empty-preview">Select a scene to start editing</div>
+        <div id="zoom" class="zoom" aria-hidden="true"></div>
+      </div>
+      <div class="stage-footer"><span id="axes"></span><span>Drag to move · Scroll to zoom</span></div>
+    </main>
+    <aside class="inspector" aria-label="Inspector">
+      <section>
+        <h2>Inspector</h2>
+        <div id="properties" class="empty">Select an object to edit its properties.</div>
+      </section>
+    </aside>
+  </div>
+  <footer class="drawer">
+    <div class="drawer-bar">
+      <button id="diagnostics-toggle" class="drawer-toggle" aria-controls="diagnostics" aria-expanded="false">Diagnostics <span id="diagnostic-count"></span></button>
+      <div class="status" id="status" aria-live="polite">Connecting</div>
+      <button id="reload" hidden>Reload from disk</button>
+    </div>
+    <div id="diagnostics" hidden></div>
+  </footer>
+</body>
+</html>

@@ -19,9 +19,14 @@ for host in $hosts; do
         package_game --render 3d --audio spatial --hardware-check --out dist/check-3d
     fi
     package_game --project examples/orrery --out dist/orrery
-    for sample in signal-run latency-probe lan-rooms observatory; do
+    for sample in signal-run latency-probe lan-rooms observatory alpine ui-gallery; do
         package_game --project "examples/$sample" --out dist/sdk
     done
+    if [ "$host" = macos ]; then
+        for sample in lantern-trail prism-vault; do
+            package_game --project "examples/$sample" --out dist/sdk
+        done
+    fi
     if [ "$host" = switch ]; then
         if [ -z "${DEVKITPRO:-}" ]; then
             platform/switch/build-local.py -j4 SMOKE=1

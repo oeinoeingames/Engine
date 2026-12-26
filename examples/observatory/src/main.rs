@@ -13,7 +13,7 @@ fn main() -> std::process::ExitCode {
             },
         );
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if observatory::run().is_ok() {
         return std::process::ExitCode::SUCCESS;
     }

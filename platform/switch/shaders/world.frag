@@ -142,7 +142,12 @@ void main() {
             n = unitVector(t*mapped.x+b*mapped.y+n*mapped.z);
         }
     }
-    if (emissionCutoff.w > 0.0 && materialAux.a < emissionCutoff.w) discard;
+    float coverage = 1.0;
+    if (emissionCutoff.w > 0.0) {
+        if (materialOptions.w > 0.5)
+            coverage = saturate((materialAux.a-emissionCutoff.w)*1.18+0.5);
+        else if (materialAux.a < emissionCutoff.w) discard;
+    }
     roughness = clamp(roughness,0.045f,1.0f);
     metal = saturate(metal);
     vec3 emission = albedo * emissive + emissionCutoff.rgb * materialAux.rgb;
@@ -197,5 +202,5 @@ void main() {
     }
     vec3 ambient = albedo * sky * (1.0 - metal) + reflection;
     vec3 hdr = direct + ambient * (ambientLevel * ambientVisibility) + emission;
-    colorOut = vec4(toneMap(hdr * materialOptions.x), 1.0);
+    colorOut = vec4(toneMap(hdr * materialOptions.x), coverage);
 }

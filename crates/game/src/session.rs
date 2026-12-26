@@ -6,11 +6,52 @@ use alloc::{boxed::Box, string::String};
 use engine::{
     audio::AudioRenderer,
     diagnostics::{Allocations, Detail, FrameCapture, Recorder, Timer},
-    host::{Application, Flow, Input, Picture},
+    host::{Action, Application, Flow, Input, Picture},
+    progress::RenderResolution,
     time::ns_to_samples,
 };
 
 pub type SaveWriter<'a> = Box<dyn FnMut(&Save) -> Result<(), String> + 'a>;
+type ResolutionWriter<'a> = Box<dyn FnMut(RenderResolution) -> Result<(), String> + 'a>;
+
+struct DisplaySettings<'a> {
+    current: RenderResolution,
+    draft: Option<usize>,
+    write: ResolutionWriter<'a>,
+    write_failed: bool,
+}
+
+impl DisplaySettings<'_> {
+    fn input(&mut self, screen: Screen, action: Action) -> bool {
+        let presets = RenderResolution::PRESETS;
+        if let Some(index) = &mut self.draft {
+            match action {
+                Action::Lane0 => *index = index.saturating_sub(1),
+                Action::Lane3 => *index = (*index + 1).min(presets.len() - 1),
+                Action::Confirm => {
+                    let resolution = presets[*index];
+                    self.write_failed =
+                        resolution != self.current && (self.write)(resolution).is_err();
+                    if !self.write_failed {
+                        self.current = resolution;
+                        self.draft = None;
+                    }
+                }
+                Action::Back => self.draft = None,
+                Action::Quit | Action::Suspend | Action::Resume => return false,
+                _ => {}
+            }
+            true
+        } else if matches!(screen, Screen::Title | Screen::Paused) && action == Action::Lane3 {
+            self.draft = presets.iter().position(|&preset| preset == self.current);
+            self.write_failed = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// A complete game run. Scripted runs use a virtual clock. Live runs record the
 /// presentation-clock sample used for each input, independent of display rate.
 pub struct Session<'a> {
@@ -31,6 +72,7 @@ pub struct Session<'a> {
     pub save_error: Option<String>,
     pub save_writer: Option<SaveWriter<'a>>,
     pub hide_ui: bool,
+    display_settings: Option<DisplaySettings<'a>>,
     presenting: bool,
     recorder: Recorder,
     stream_ns: u64,
@@ -99,6 +141,7 @@ impl<'a> Session<'a> {
                 save_error: None,
                 save_writer: None,
                 hide_ui: false,
+                display_settings: None,
                 presenting: true,
                 recorder: Recorder::default(),
                 stream_ns: 0,
@@ -167,9 +210,37 @@ impl<'a> Session<'a> {
     pub fn view_bytes(&self) -> usize {
         self.view.as_ref().map_or(0, View::bytes)
     }
+    /// Enable desktop player settings for a live session.
+    pub fn enable_render_settings(
+        &mut self,
+        current: RenderResolution,
+        write: impl FnMut(RenderResolution) -> Result<(), String> + 'a,
+    ) {
+        if self.view.is_some() && self.script.is_none() {
+            self.display_settings = Some(DisplaySettings {
+                current,
+                draft: None,
+                write: Box::new(write),
+                write_failed: false,
+            });
+        }
+    }
+    fn render_settings(&self) -> crate::view::RenderSettings {
+        let Some(settings) = &self.display_settings else {
+            return crate::view::RenderSettings::Hidden;
+        };
+        match settings.draft {
+            Some(index) => crate::view::RenderSettings::Editing {
+                preset: RenderResolution::PRESETS[index],
+                write_failed: settings.write_failed,
+            },
+            None => crate::view::RenderSettings::Available,
+        }
+    }
     pub fn draw(&mut self) {
+        let settings = self.render_settings();
         if let Some(view) = &mut self.view {
-            view.draw(&self.sim, self.hide_ui, None)
+            view.draw(&self.sim, self.hide_ui, settings, None)
         }
     }
     /// Enable bounded update profiling. Set virtual_clock for hosts issuing extra
@@ -356,7 +427,18 @@ impl<'a> Session<'a> {
             if input.pressed == 0 {
                 continue;
             }
-            let Some(action) = input.action().map(Button::from) else {
+            let Some(action) = input.action() else {
+                continue;
+            };
+            if !self.hide_ui
+                && self
+                    .display_settings
+                    .as_mut()
+                    .is_some_and(|settings| settings.input(self.sim.state.screen, action))
+            {
+                continue;
+            }
+            let Ok(action) = Button::try_from(action) else {
                 continue;
             };
             let ns = input.time_ns.min(now).max(self.last_ns);
@@ -364,6 +446,11 @@ impl<'a> Session<'a> {
                 sample: self.live_time(ns),
                 action,
             });
+            if !matches!(self.sim.state.screen, Screen::Title | Screen::Paused) {
+                if let Some(settings) = &mut self.display_settings {
+                    settings.draft = None;
+                }
+            }
             self.last_ns = ns;
             if self.sim.quit {
                 // The recorded duration ends at the input timestamp, even if
@@ -392,6 +479,11 @@ impl<'a> Session<'a> {
     }
 }
 impl Application for Session<'_> {
+    fn render_resolution(&self) -> Option<(u32, u32)> {
+        self.display_settings
+            .as_ref()
+            .map(|settings| settings.current.dimensions())
+    }
     fn set_presenting(&mut self, present: bool) {
         self.presenting = present;
     }
@@ -437,8 +529,9 @@ impl Application for Session<'_> {
                     audio_bytes: self.sound.resident_bytes() as u64,
                     ..Default::default()
                 };
+                let settings = self.render_settings();
                 if let Some(view) = &mut self.view {
-                    view.draw(&self.sim, self.hide_ui, Some(&mut d));
+                    view.draw(&self.sim, self.hide_ui, settings, Some(&mut d));
                     view.detail(&mut d);
                 }
                 if let Some(counts) = allocations {
@@ -488,6 +581,60 @@ mod tests {
         let start = Input::new(0, Action::Confirm, true);
         assert_eq!(s.update(0, &[start, start]), Flow::Present);
         (s, a)
+    }
+    #[test]
+    fn render_settings_apply_from_title_and_cancel_without_leaving_pause() {
+        use alloc::string::ToString;
+        use core::cell::RefCell;
+        use engine::{progress, storage::Storage};
+
+        let store = RefCell::new(Storage::memory(1024).unwrap());
+        store.borrow_mut().put("score", b"existing score").unwrap();
+        let (mut session, _) = Session::new(Content::demo(), &[], 42, None, true).unwrap();
+        let settings_store = &store;
+        let mut preferences = progress::load_settings(&store.borrow()).value;
+        session.enable_render_settings(preferences.render_resolution, move |selected| {
+            preferences.render_resolution = selected;
+            progress::save_settings(&mut settings_store.borrow_mut(), &preferences)
+                .map_err(|error| error.to_string())
+        });
+        session.record(42);
+        let key = |action| Input::new(0, action, true);
+        let open = key(Action::Lane3);
+        let confirm = key(Action::Confirm);
+
+        assert_eq!(session.render_resolution(), Some((1280, 720)));
+        assert_eq!(session.update(0, &[open, open]), Flow::Present);
+        assert_eq!(session.render_resolution(), Some((1280, 720)));
+        assert_eq!(session.update(0, &[confirm]), Flow::Present);
+        assert_eq!(session.snapshot().screen, Screen::Title);
+        assert_eq!(session.render_resolution(), Some((1920, 1080)));
+        assert_eq!(
+            progress::load_settings(&store.borrow())
+                .value
+                .render_resolution,
+            RenderResolution::FullHd
+        );
+        assert_eq!(
+            store.borrow().get("score"),
+            Some(b"existing score".as_slice())
+        );
+
+        let pause = key(Action::Pause);
+        assert_eq!(session.update(0, &[confirm, confirm, pause]), Flow::Present);
+        let paused = session.snapshot();
+        assert_eq!(paused.screen, Screen::Paused);
+        assert_eq!(
+            session.update(0, &[open, key(Action::Lane0), key(Action::Back)]),
+            Flow::Present
+        );
+        assert_eq!(session.snapshot(), paused);
+        assert_eq!(session.render_resolution(), Some((1920, 1080)));
+        let trace = session.take_recording().unwrap();
+        assert_eq!(trace.events.len(), 3);
+        let (mut replay, _) = Session::new(Content::demo(), &[], 42, Some(trace), false).unwrap();
+        assert_eq!(replay.advance_script(0), Flow::Present);
+        assert_eq!(replay.snapshot(), paused);
     }
     #[test]
     fn audio_substeps_and_dropped_drawables_preserve_capture_index() {

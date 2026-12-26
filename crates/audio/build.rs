@@ -13,6 +13,13 @@ fn main() {
     let zig = env::var_os("ZIG").unwrap_or_else(|| "zig".into());
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
+    let windows = target.contains("-windows-");
+    let msvc = target.ends_with("-msvc");
+    let archive = if msvc {
+        "engine_audio.lib"
+    } else {
+        "libengine_audio.a"
+    };
 
     println!("cargo:rerun-if-changed={}", dir.display());
     println!("cargo:rerun-if-env-changed=ZIG");
@@ -21,16 +28,19 @@ fn main() {
     build
         .arg("build-lib")
         .arg(&source)
-        .args(["-O", "ReleaseFast", "-fPIC"])
-        .arg(format!(
-            "-femit-bin={}",
-            output.join("libengine_audio.a").display()
-        ));
+        .args(["-O", "ReleaseFast"])
+        .arg(format!("-femit-bin={}", output.join(archive).display()));
+    if !windows {
+        build.arg("-fPIC");
+    }
     // Keep machine-specific Zig cache and source paths out of release artifacts.
     if env::var("PROFILE").as_deref() == Ok("release") {
         build.arg("-fstrip");
     }
     match target.as_str() {
+        "aarch64-linux-android" => {
+            build.args(["-target", "aarch64-linux-android"]);
+        }
         "aarch64-unknown-none" => {
             build.args([
                 "-target",
@@ -45,6 +55,11 @@ fn main() {
         }
         "x86_64-apple-darwin" => {
             build.args(["-target", "x86_64-macos"]);
+        }
+        _ if windows => {
+            let (arch, _) = target.split_once('-').unwrap();
+            let abi = if msvc { "msvc" } else { "gnu" };
+            build.args(["-target", &format!("{arch}-windows-{abi}")]);
         }
         _ if target == host => {}
         _ => panic!("no Zig audio target configured for {target}"),

@@ -1,0 +1,209 @@
+{
+  "version": 2,
+  "seed": 0,
+  "ticks": 505,
+  "events": [
+    {
+      "sample": 800,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 1600,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 3200,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 28800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 32000,
+      "action": 1,
+      "value": 32767
+    },
+    {
+      "sample": 47200,
+      "action": 1,
+      "value": 0
+    },
+    {
+      "sample": 49600,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 64800,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 68000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 167200,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 176000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 208800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 212000,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 227200,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 232000,
+      "action": 1,
+      "value": 32767
+    },
+    {
+      "sample": 247200,
+      "action": 1,
+      "value": 0
+    },
+    {
+      "sample": 252000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 308800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 312000,
+      "action": 1,
+      "value": 32767
+    },
+    {
+      "sample": 322400,
+      "action": 1,
+      "value": 0
+    },
+    {
+      "sample": 328000,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 338400,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 344000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 389600,
+      "action": 4,
+      "value": 0
+    }
+  ],
+  "checks": [
+    {
+      "tick": 0,
+      "expect": {
+        "screen": "title",
+        "scene": "moss-court",
+        "sparks": 0
+      }
+    },
+    {
+      "tick": 2,
+      "expect": {
+        "screen": "playing",
+        "scene": "moss-court",
+        "position": [
+          40,
+          112
+        ]
+      }
+    },
+    {
+      "tick": 61,
+      "expect": {
+        "scene": "moss-court",
+        "sparks": 1,
+        "local_sparks": 1
+      }
+    },
+    {
+      "tick": 126,
+      "expect": {
+        "can_continue": true,
+        "sparks": 1
+      }
+    },
+    {
+      "tick": 207,
+      "expect": {
+        "scene": "moss-court",
+        "sparks": 2,
+        "completed": 0
+      }
+    },
+    {
+      "tick": 209,
+      "expect": {
+        "scene": "tidal-garden",
+        "sparks": 2,
+        "completed": 1,
+        "position": [
+          40,
+          112
+        ]
+      }
+    },
+    {
+      "tick": 284,
+      "expect": {
+        "scene": "tidal-garden",
+        "sparks": 3,
+        "local_sparks": 1
+      }
+    },
+    {
+      "tick": 403,
+      "expect": {
+        "scene": "tidal-garden",
+        "sparks": 4,
+        "local_sparks": 2
+      }
+    },
+    {
+      "tick": 505,
+      "expect": {
+        "screen": "results",
+        "scene": "tidal-garden",
+        "sparks": 4,
+        "completed": 2,
+        "can_continue": false
+      }
+    }
+  ]
+}

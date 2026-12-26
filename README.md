@@ -1,10 +1,10 @@
 # Relay 게임 엔진 · Phase 3
 
-Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을 실행한다. macOS는 AppKit·Metal·Core Audio, Nintendo Switch 홈브루는 devkitPro·libnx·deko3d·audout을 사용한다. 게임에 전달하는 입력의 단위는 48kHz 샘플이고 일반 게임의 시뮬레이션은 초당 60틱이다.
+Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을 실행한다. macOS는 AppKit·Metal·Core Audio, Windows는 Win32·Vulkan/Direct3D 12·WASAPI, Nintendo Switch 홈브루는 devkitPro·libnx·deko3d·audout을 사용한다. 게임에 전달하는 입력의 단위는 48kHz 샘플이고 일반 게임의 시뮬레이션은 초당 60틱이다.
 
 ![Blender에서 만든 모델과 애니메이션을 Metal로 출력한 Observatory](docs/preview/observatory.png)
 
-[LAN에서 방 열기](docs/network.md) · [Blender 모델과 애니메이션](docs/models.md) · [그래픽과 성능 분석](docs/profiling.md) · [게임 데이터 저장](docs/storage.md) · [Rust SDK](docs/sdk.md) · [Mac 앱 사용법](docs/macos.md)
+[LAN에서 방 열기](docs/network.md) · [Blender 모델과 애니메이션](docs/models.md) · [그래픽과 성능 분석](docs/profiling.md) · [게임 데이터 저장](docs/storage.md) · [Rust SDK](docs/sdk.md) · [Mac 앱 사용법](docs/macos.md) · [Windows 사용법](docs/windows.md)
 
 첫 게임 **Night Relay**에는 직접 만든 도시 배경과 36초 곡, 98개 노트가 들어 있다. 같은 채보를 이미지 전용 화면과 3D 조명 무대에서 플레이할 수 있다. **Signal Run**은 공개 Rust SDK만 사용하는 별도의 게임이다. **Latency Probe**는 버튼 입력에서 소리까지의 지연을 측정할 때 쓰는 도구다.
 
@@ -14,7 +14,20 @@ Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을
 | M1 macOS | 앱 실행, 2D 한 곡 완주, 저장·재실행, 실제 출력 시계 기반 자동 입력 기록과 재생 확인 |
 | M2 Switch 2D | 실행용·측정용 NRO 구현. 실기 부팅, 60fps, 메모리 피크와 입출력 지연은 실측 대기 |
 | M3 3D | Metal·deko3d PBR, 그림자, 환경 반사, 스키닝과 셰이프 키, 벽 가림 음향. CPU·Metal 비교 및 Mac EDR 출력 경로 검사. Switch 화상과 30fps는 실측 대기 |
-| M4 | Windows 네이티브 호스트는 다음 단계 |
+| M4 Windows | Win32 입력과 WASAPI 오디오, Vulkan·Direct3D 12 그래픽, x64 ZIP 배포 |
+
+## 호수와 반응형 UI 예제
+
+[Alpine](examples/alpine/src/lib.rs)은 지형과 나무를 생성하고, 수면을 기준으로 대칭인 시점에서 반사를 한 번 계산한다. 산의 조명은 지형 생성 시 고정된다. W 또는 Switch의 ZL로 [안티앨리어싱](docs/sdk.md#안티앨리어싱)을 끄거나 FXAA, 2× MSAA, 4× MSAA로 전환한다. Metal 수면은 픽셀마다 파도 기울기와 프레넬 반사를 계산한다. Switch와 CPU에서는 물 메시 정점에서 계산한 반사 좌표와 가중치를 보간한다. 디버그 화면은 단일 샘플로 유지한다. 물결에 따라 반사색이 바뀌며 D/K로 좌우 회전, F/J로 축소·확대, Space로 일시정지, Enter로 초기화한다.
+
+```sh
+./engine run --project examples/alpine
+mkdir -p dist
+cargo run --release -p alpine -- --capture 3024 1964 dist/lake.png
+./engine run --project examples/ui-gallery
+```
+
+Mac 캡처는 지정한 픽셀 크기의 Metal 버퍼에 직접 렌더링한다. [UI Gallery](docs/sdk.md#창-크기에-맞춰-ui-배치하기)에서는 마우스, 패드 또는 Switch 터치로 2D 풍경을 편집한다.
 
 ## Mac에서 시작하기
 
@@ -36,7 +49,7 @@ open "dist/Night Relay.app"
 
 Return을 두 번 누르면 타이틀과 곡 선택을 지나 플레이가 시작된다. 네 레인의 노트가 노란 선에 닿을 때 해당 키를 누른다. 한 곡을 끝내면 최고 점수가 저장된다.
 
-| 기능 | Mac | Switch |
+| 기능 | Mac / Windows | Switch |
 |---|---|---|
 | 레인 1~4 | D · F · J · K | 왼쪽 · 위 · X · A |
 | 확인·곡 시작 | Return | + |
@@ -44,9 +57,24 @@ Return을 두 번 누르면 타이틀과 곡 선택을 지나 플레이가 시�
 | 이전 화면 | Esc | B |
 | 2D / 3D 전환 | Tab | ZR |
 | 왼쪽 스피커 앞 벽 | W | ZL |
-| 종료 | ⌘Q | L + R |
+| 종료 | ⌘Q / Alt+F4 | L + R |
+
+Mac과 Windows에서는 타이틀이나 일시정지 화면에서 K(패드 Y)를 눌러 **설정**을 연다. D/K(패드 X/Y)로 960×540부터 3840×2160까지 렌더링 해상도를 고르고, Return(패드 Start/Menu)으로 적용한다. Esc(패드 Back/View/Options)는 변경을 취소한다. 기본값은 1280×720이며, 해상도는 다음 실행에 유지된다. 게임 창 크기는 그대로 유지된다.
 
 벽에 따른 소리 차이는 `--audio spatial`에서 들을 수 있다. 렌더 모드와 오디오 프로필은 별도로 선택한다. `--only-2d` 패키지는 3D 전환을 끄고 3D 장면과 공간 음향 코드를 빌드에서 제외한다.
+
+## Windows에서 시작하기
+
+Windows x64, Rust MSVC, Visual Studio C++ 빌드 도구와 Zig 0.17.x가 필요하다.
+
+```powershell
+.\engine.cmd doctor --target windows --json
+.\engine.cmd run --graphics-backend dx12
+.\engine.cmd run --graphics-backend vulkan
+.\engine.cmd build --target windows
+```
+
+백엔드를 지정하지 않으면 Direct3D 12를 우선 사용한다. 설치, WASAPI 장치 검사와 패키지 실행 방법은 [Windows 안내](docs/windows.md)에 있다.
 
 ## 같은 LAN에서 서버 찾기
 
@@ -147,7 +175,7 @@ Rust nightly가 필요하다. 표준 devkitPro 설치가 있으면 `DEVKITPRO`�
 |---|---|
 | `scripts/verify.sh` | 포맷, Clippy, Rust·Zig·C·Python 테스트, 경량 구성, Mac Metal 검증, 헤드리스 완주 |
 | `python3 scripts/verify-tools.py` | 릴리스 CLI로 모델·애니메이션, LAN, 덤프 복원과 그래픽 검사. `--browser`는 Playwright와 Chromium 사용 |
-| `uv run --python 3.13 scripts/verify-schemas.py` | JSON Schema 5개와 동봉한 11개 입력. `--proof`로 CLI 내장본과 Mac·ARM 기록까지 검사 |
+| `uv run --python 3.13 scripts/verify-schemas.py` | JSON Schema 5개와 동봉한 14개 입력. `--proof`로 CLI 내장본과 Mac·ARM 기록까지 검사 |
 | `scripts/package.sh all` | Mac 앱과 Switch NRO 전체 구성, RomFS와 셰이더 검사. Apple Silicon 로컬 빌드에서는 ARM64 테스트도 실행 |
 | `python3 scripts/e2e.py` | 패키징한 Mac 앱의 게임 진행, 저장과 재시작, 이미지·음향 비교, 72회 전환 |
 | `python3 scripts/e2e.py --device` | 위 검사와 Mac 출력 장치의 무음 자동 입력·재생 검사. 약 75초가 추가된다 |
@@ -156,6 +184,8 @@ Rust nightly가 필요하다. 표준 devkitPro 설치가 있으면 `DEVKITPRO`�
 
 ## 문서
 
+- [일반 게임 제작 로드맵](docs/roadmap.md)에서 2D·3D 예제와 제작 단계별 완료 기준을 확인할 수 있다.
+- [레벨 편집기](docs/level-editor.md)에서 장면 배치를 편집하고, [릴리스 가이드](docs/release.md)에서 ZIP 빌드와 설치·업데이트·롤백 절차를 확인할 수 있다.
 - [SDK와 런타임 구조](docs/sdk.md)에서 새 게임 작성, 리소스 수명, 메모리와 오디오 API를 설명한다.
 - [프로젝트·에셋·자동 테스트](docs/projects.md)에 데이터 형식, 재현 명령, 실패 진단을 정리했다.
 - [Switch 빌드와 실기 검증](docs/switch.md)에서 개발 도구와 출력 경로, 성능 목표, 실측 방법을 확인할 수 있다.
@@ -169,8 +199,8 @@ Rust nightly가 필요하다. 표준 devkitPro 설치가 있으면 `DEVKITPRO`�
 | 파일 | 내용 |
 |---|---|
 | `dist/relay-source.zip` | SDK·예제·Blender 내보내기 스크립트·검증 코드·문서 |
-| `dist/relay-macos.zip` | Apple Silicon 앱 8개와 빌드 없이 쓰는 `./engine`. 로컬 임시 서명 사용, Developer ID 서명과 공증은 미진행 |
-| `dist/relay-switch.zip` | SD 디렉터리 구조에 맞춘 devkitPro 홈브루 NRO 11개 |
+| `dist/relay-macos.zip` | Apple Silicon 앱 10개와 빌드 없이 쓰는 `./engine`. 로컬 임시 서명 사용, Developer ID 서명과 공증은 미진행 |
+| `dist/relay-switch.zip` | SD 디렉터리 구조에 맞춘 devkitPro 홈브루 NRO 13개 |
 | `dist/relay-tools.zip` | [프로파일러 예제](docs/tool-sample.md), 실측 시간선, 덤프, 선형 HDR 캡처 |
 | `dist/SHA256SUMS` | `cd dist && shasum -a 256 -c SHA256SUMS`로 검증 |
 

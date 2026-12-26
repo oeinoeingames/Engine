@@ -146,6 +146,7 @@ def profile(proof, scratch, browser):
     require({r["name"] for r in memory["dump"]["regions"]} ==
             {"frame", "overlay", "vertices", "albedo", "normal", "aux", "environment"}, "incomplete dump")
     require(memory["dump"]["fingerprint"] == p["dump_id"], "unmatched capture")
+    check_image(folder/"graphics"/"overlay.png", 1280, 720)
     for name in VIEWS:
         check_image(folder/"graphics"/(name+".png"), 640, 360)
     summary = load(folder/"summary.json")

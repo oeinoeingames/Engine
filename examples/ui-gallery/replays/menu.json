@@ -1,0 +1,21 @@
+{
+  "version": 1, "seed": 42, "ticks": 72,
+  "events": [
+    {"sample": 16000, "action": "confirm"},
+    {"sample": 16800, "action": "confirm", "down": false},
+    {"sample": 24000, "action": "lane3"},
+    {"sample": 24800, "action": "lane3", "down": false},
+    {"sample": 28000, "action": "confirm"},
+    {"sample": 28800, "action": "confirm", "down": false},
+    {"sample": 36000, "action": "lane0"},
+    {"sample": 36800, "action": "lane0", "down": false},
+    {"sample": 44000, "action": "confirm"},
+    {"sample": 44800, "action": "confirm", "down": false}
+  ],
+  "checks": [
+    {"tick": 0, "expect": {"focus": 1, "night": false, "clouds": true, "forest": true, "ripples": true}},
+    {"tick": 25, "expect": {"focus": 1, "night": true}},
+    {"tick": 40, "expect": {"focus": 2, "night": true, "clouds": false}},
+    {"tick": 65, "expect": {"focus": 1, "night": false, "clouds": false}}
+  ]
+}

@@ -6,6 +6,10 @@
 |---|---|
 | `sdk/LAN Rooms.app` | K로 방을 열고 다른 기기에서 D/F로 방을 선택한 뒤 Return으로 입장한다. J로 메시지를 보내고 Esc로 나간다. |
 | `sdk/Observatory.app` | D/K로 시점을 돌린다. F/J로 속도, W로 조명, Space로 일시정지, Tab으로 HUD를 제어한다. |
+| `sdk/Alpine.app` | D/K로 회전하고 F/J로 축소·확대한다. W로 안티앨리어싱을 전환한다. Space로 물결을 멈추고 Enter로 초기화한다. |
+| `sdk/UI Gallery.app` | 창 너비에 따라 버튼이 재배치된다. 마우스 클릭, 방향키와 Enter 또는 패드의 방향과 A로 풍경을 바꾼다. |
+| `sdk/Lantern Trail.app` | 두 레벨에서 불씨를 모으고 이정표에서 진행을 저장한다. |
+| `sdk/Prism Vault.app` | 금고 안의 프리즘을 정렬해 출구를 연다. |
 | `Night Relay.app` | Return을 두 번 누른 뒤 D/F/J/K로 4레인 곡을 연주한다. Tab은 3D 무대 전환이다. |
 | `stage/Night Relay.app` | 3D와 공간 음향으로 시작한다. W로 왼쪽 음원 앞의 벽을 올린다. |
 | `lean/Night Relay.app` | 2D 전용 리듬 게임이다. |
@@ -45,3 +49,7 @@ open report/report.html
 ```
 
 GLB, glTF, OBJ와 MTL을 `./engine model 파일.glb --play`로 열 수 있다. HDR 환경 이미지가 있으면 `--environment 파일.hdr`를 붙인다. 새 프로젝트 생성, SDK 소스 테스트와 빌드는 별도 `relay-source.zip`의 `./engine`을 사용한다.
+
+독립 SDK 게임의 버전 지정, 설치와 롤백은 [로컬 배포](release.md)를 참고한다.
+
+Lantern Trail, Prism Vault, Night Relay 0.3.0에서 [내부 렌더링 해상도](release.md#게임-내-렌더링-해상도)를 설정하고 재시작 후 같은 값을 불러올 수 있다.

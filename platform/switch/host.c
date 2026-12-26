@@ -14,6 +14,7 @@ enum {
     AUDIO_BUFFERS = 3,
     AUDIO_MAX_FRAMES = 1024,
     INPUT_CAPACITY = 128,
+    TOUCH_SLOTS = 10,
     AUDIO_TRACE_CAPACITY = 256,
     TIMING_CAPACITY = 2048,
 };
@@ -39,10 +40,29 @@ typedef struct SwitchAudio {
 
 typedef struct Controls {
     Thread thread;
+    bool ui;
     atomic_bool stop;
     atomic_uint read, write, dropped;
     EngineEvent events[INPUT_CAPACITY];
 } Controls;
+
+typedef struct PhysicalPad {
+    PadState pad;
+    bool connected;
+    u64 buttons;
+    int16_t axes[ENGINE_PAD_AXIS_COUNT];
+} PhysicalPad;
+
+typedef struct TouchSlot {
+    uint32_t finger, position;
+    bool active;
+} TouchSlot;
+
+typedef struct TouchTracker {
+    TouchSlot slots[TOUCH_SLOTS];
+    uint64_t sample;
+    bool initialized, wait_for_release;
+} TouchTracker;
 
 typedef struct Timing {
     uint64_t count;
@@ -53,7 +73,7 @@ typedef struct AppletState {
     bool resumed;
 } AppletState;
 
-_Static_assert(sizeof(EngineOptions) == 88 && sizeof(EngineStats) == 104 &&
+_Static_assert(sizeof(EngineOptions) == 96 && sizeof(EngineStats) == 104 &&
                sizeof(EngineSample) == 192, "engine host ABI");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
                "audio trace atomics must be lock-free");
@@ -72,6 +92,12 @@ static const struct {
     { HidNpadButton_ZR, ENGINE_TOGGLE_STAGE },
     { HidNpadButton_ZL, ENGINE_TOGGLE_WALL },
     { HidNpadButton_L | HidNpadButton_R, ENGINE_QUIT },
+}, ui_bindings[] = {
+    { HidNpadButton_AnyLeft, ENGINE_UI_LEFT },
+    { HidNpadButton_AnyUp, ENGINE_UI_UPWARD },
+    { HidNpadButton_AnyRight, ENGINE_UI_RIGHT },
+    { HidNpadButton_AnyDown, ENGINE_UI_DOWNWARD },
+    { HidNpadButton_A, ENGINE_UI_ACTIVATE },
 };
 
 static uint64_t ticks_to_ns(uint64_t tick) {
@@ -250,6 +276,17 @@ static bool start_audio(SwitchAudio *audio) {
     return true;
 }
 
+static void enqueue(Controls *controls, EngineEvent event) {
+    unsigned next = atomic_load_explicit(&controls->write, memory_order_relaxed);
+    unsigned read = atomic_load_explicit(&controls->read, memory_order_acquire);
+    if (next - read == INPUT_CAPACITY) {
+        atomic_fetch_add_explicit(&controls->dropped, 1, memory_order_relaxed);
+        return;
+    }
+    controls->events[next % INPUT_CAPACITY] = event;
+    atomic_store_explicit(&controls->write, next + 1, memory_order_release);
+}
+
 static void input_worker(void *context) {
     Controls *controls = context;
     PadState pad;
@@ -261,19 +298,20 @@ static void input_worker(void *context) {
         u64 current = padGetButtons(&pad);
         if (current != previous) {
             uint64_t timestamp = now_ns();
-            unsigned next = atomic_load_explicit(&controls->write, memory_order_relaxed);
+            if (controls->ui) {
+                for (size_t i = 0; i < sizeof(ui_bindings) / sizeof(ui_bindings[0]); ++i) {
+                    u64 mask = ui_bindings[i].buttons;
+                    if ((current & mask) && !(previous & mask))
+                        enqueue(controls, (EngineEvent){ timestamp, ui_bindings[i].action, 1 });
+                }
+            }
             for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
+                if (controls->ui && (bindings[i].buttons &
+                    (HidNpadButton_Left | HidNpadButton_Up | HidNpadButton_A))) continue;
                 u64 mask = bindings[i].buttons;
                 bool pressed = (current & mask) == mask;
                 if (pressed == ((previous & mask) == mask)) continue;
-                unsigned read = atomic_load_explicit(&controls->read, memory_order_acquire);
-                if (next - read == INPUT_CAPACITY) {
-                    atomic_fetch_add_explicit(&controls->dropped, 1, memory_order_relaxed);
-                    continue;
-                }
-                controls->events[next % INPUT_CAPACITY] =
-                    (EngineEvent){ timestamp, bindings[i].action, pressed };
-                atomic_store_explicit(&controls->write, ++next, memory_order_release);
+                enqueue(controls, (EngineEvent){ timestamp, bindings[i].action, pressed });
             }
             previous = current;
         }
@@ -294,6 +332,159 @@ static uint32_t read_inputs(Controls *controls, EngineEvent *out, uint32_t capac
         out[i] = controls->events[(read + i) % INPUT_CAPACITY];
     atomic_store_explicit(&controls->read, read + count, memory_order_release);
     return count;
+}
+
+static int16_t physical_axis(s32 value) {
+    if (value < -INT16_MAX) return -INT16_MAX;
+    if (value > INT16_MAX) return INT16_MAX;
+    return (int16_t)value;
+}
+
+static uint32_t read_physical_pad(PhysicalPad *state, bool ui, EngineEvent *events) {
+    static const u64 masks[ENGINE_PAD_BUTTON_COUNT] = {
+        [ENGINE_PAD_SOUTH] = HidNpadButton_B,
+        [ENGINE_PAD_EAST] = HidNpadButton_A,
+        [ENGINE_PAD_WEST] = HidNpadButton_Y,
+        [ENGINE_PAD_NORTH] = HidNpadButton_X,
+        [ENGINE_PAD_LEFT_SHOULDER] = HidNpadButton_L,
+        [ENGINE_PAD_RIGHT_SHOULDER] = HidNpadButton_R,
+        [ENGINE_PAD_BACK] = HidNpadButton_Minus,
+        [ENGINE_PAD_START] = HidNpadButton_Plus,
+        [ENGINE_PAD_LEFT_STICK] = HidNpadButton_StickL,
+        [ENGINE_PAD_RIGHT_STICK] = HidNpadButton_StickR,
+        [ENGINE_PAD_UP] = HidNpadButton_Up,
+        [ENGINE_PAD_DOWN] = HidNpadButton_Down,
+        [ENGINE_PAD_LEFT] = HidNpadButton_Left,
+        [ENGINE_PAD_RIGHT] = HidNpadButton_Right,
+    };
+    _Static_assert(ENGINE_PAD_BUTTON_COUNT + ENGINE_PAD_AXIS_COUNT +
+                   sizeof(ui_bindings) / sizeof(ui_bindings[0]) + 2 <= ENGINE_MAX_INPUTS,
+                   "physical pad events fit in a host update");
+    const uint32_t id = 2u << 8;
+    const u64 quit_mask = HidNpadButton_L | HidNpadButton_R;
+    uint32_t count = 0;
+    padUpdate(&state->pad);
+    uint64_t time = now_ns();
+    if (!padIsConnected(&state->pad)) {
+        if (state->connected)
+            events[count++] = (EngineEvent){time, ENGINE_PHYSICAL_DISCONNECTED | id, 0};
+        state->connected = false;
+        state->buttons = 0;
+        memset(state->axes, 0, sizeof(state->axes));
+        return count;
+    }
+    if (!state->connected) {
+        events[count++] = (EngineEvent){time, ENGINE_PHYSICAL_CONNECTED | id, 1};
+        state->connected = true;
+    }
+    u64 buttons = padGetButtons(&state->pad);
+    if ((buttons & quit_mask) == quit_mask && (state->buttons & quit_mask) != quit_mask)
+        events[count++] = (EngineEvent){time, ENGINE_QUIT, 1};
+    if (ui) {
+        for (size_t i = 0; i < sizeof(ui_bindings) / sizeof(ui_bindings[0]); ++i) {
+            u64 mask = ui_bindings[i].buttons;
+            if ((buttons & mask) && !(state->buttons & mask))
+                events[count++] = (EngineEvent){time, ui_bindings[i].action, 1};
+        }
+    }
+    for (uint32_t i = 0; i < ENGINE_PAD_BUTTON_COUNT; ++i) {
+        if ((state->buttons ^ buttons) & masks[i])
+            events[count++] = (EngineEvent){time, ENGINE_PHYSICAL_PAD_BUTTON | id | i,
+                                            (buttons & masks[i]) != 0};
+    }
+    state->buttons = buttons;
+    HidAnalogStickState left = padGetStickPos(&state->pad, 0);
+    HidAnalogStickState right = padGetStickPos(&state->pad, 1);
+    const int16_t axes[ENGINE_PAD_AXIS_COUNT] = {
+        [ENGINE_PAD_LEFT_X] = physical_axis(left.x),
+        [ENGINE_PAD_LEFT_Y] = physical_axis(left.y),
+        [ENGINE_PAD_RIGHT_X] = physical_axis(right.x),
+        [ENGINE_PAD_RIGHT_Y] = physical_axis(right.y),
+        [ENGINE_PAD_LEFT_TRIGGER] = (buttons & HidNpadButton_ZL) ? INT16_MAX : 0,
+        [ENGINE_PAD_RIGHT_TRIGGER] = (buttons & HidNpadButton_ZR) ? INT16_MAX : 0,
+    };
+    for (uint32_t i = 0; i < ENGINE_PAD_AXIS_COUNT; ++i) {
+        if (axes[i] == state->axes[i]) continue;
+        events[count++] = (EngineEvent){time, ENGINE_PHYSICAL_PAD_AXIS | id | i, (uint16_t)axes[i]};
+        state->axes[i] = axes[i];
+    }
+    return count;
+}
+
+static uint32_t touch_position(const HidTouchState *touch) {
+    uint32_t x = touch->x >= 1279 ? UINT16_MAX : touch->x * UINT16_MAX / 1279;
+    uint32_t y = touch->y >= 719 ? UINT16_MAX : touch->y * UINT16_MAX / 719;
+    return x | (y << 16);
+}
+
+static EngineEvent touch_event(uint64_t time, uint32_t action, unsigned slot, uint32_t xy) {
+    // Pointer zero belongs to the mouse. libnx finger IDs need not be dense.
+    return (EngineEvent){ time, action | ((slot + 1) << 8), xy };
+}
+
+static void cancel_touches(TouchTracker *tracker, EngineEvent *events, uint32_t *count,
+                           uint64_t time) {
+    for (unsigned i = 0; i < TOUCH_SLOTS; ++i) {
+        TouchSlot *slot = &tracker->slots[i];
+        if (!slot->active) continue;
+        events[(*count)++] = touch_event(time, ENGINE_UI_CANCEL, i, slot->position);
+        slot->active = false;
+    }
+    tracker->wait_for_release = true;
+}
+
+static void read_touches(TouchTracker *tracker, EngineEvent *events, uint32_t *count) {
+    // Consume newest-first HID history in chronological order to retain short taps.
+    HidTouchScreenState states[17];
+    size_t n = hidGetTouchScreenStates(states, 17);
+    if (!n) return;
+    if (!tracker->initialized) n = 1;
+    uint64_t time = now_ns();
+    while (n) {
+        const HidTouchScreenState *state = &states[--n];
+        if (tracker->initialized && state->sampling_number <= tracker->sample) continue;
+        // A sample can release all ten contacts and replace them with ten new ones.
+        if (*count > ENGINE_MAX_INPUTS - 2 * TOUCH_SLOTS) break;
+        if (tracker->initialized && state->sampling_number != tracker->sample + 1)
+            cancel_touches(tracker, events, count, time);
+        tracker->sample = state->sampling_number;
+        tracker->initialized = true;
+        if (tracker->wait_for_release) {
+            tracker->wait_for_release = state->count > 0;
+            continue;
+        }
+        // Match fingers before assigning free slots, even if HID changed array order.
+        bool matched[16] = {0};
+        for (unsigned i = 0; i < TOUCH_SLOTS; ++i) {
+            TouchSlot *slot = &tracker->slots[i];
+            if (!slot->active) continue;
+            const HidTouchState *touch = NULL;
+            for (int j = 0; j < state->count; ++j) {
+                if (state->touches[j].finger_id != slot->finger) continue;
+                matched[j] = true;
+                touch = &state->touches[j];
+                break;
+            }
+            uint32_t xy = touch ? touch_position(touch) : slot->position;
+            if (!touch || (touch->attributes & HidTouchAttribute_End)) {
+                events[(*count)++] = touch_event(time, ENGINE_UI_UP, i, xy);
+                slot->active = false;
+            } else if (xy != slot->position) {
+                events[(*count)++] = touch_event(time, ENGINE_UI_MOVE, i, xy);
+                slot->position = xy;
+            }
+        }
+        for (int j = 0; j < state->count; ++j) {
+            const HidTouchState *touch = &state->touches[j];
+            if (matched[j] || (touch->attributes & HidTouchAttribute_End)) continue;
+            unsigned i = 0;
+            while (i < TOUCH_SLOTS && tracker->slots[i].active) ++i;
+            if (i == TOUCH_SLOTS) break;
+            uint32_t xy = touch_position(touch);
+            tracker->slots[i] = (TouchSlot){ touch->finger_id, xy, true };
+            events[(*count)++] = touch_event(time, ENGINE_UI_DOWN, i, xy);
+        }
+    }
 }
 
 static void record_timing(Timing *timing, uint64_t sample) {
@@ -387,7 +578,10 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
         }
     }
     SwitchGraphics *graphics = switch_graphics_open(options);
-    Controls controls = {0};
+    Controls controls = { .ui = options && options->ui };
+    bool physical_input = options && (options->keypad & ENGINE_KEYPAD_PHYSICAL);
+    PhysicalPad physical_pad = {0};
+    TouchTracker touches = {0};
     bool input_created = false, input_running = false, hooked = false;
     AppletState applet = {0};
     AppletHookCookie hook;
@@ -404,11 +598,16 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
     appletHook(&hook, applet_event, &applet);
     hooked = true;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    if (R_FAILED(threadCreate(&controls.thread, input_worker, &controls, NULL, 16 * 1024,
-                              0x2A, -2))) goto done;
-    input_created = true;
-    if (R_FAILED(threadStart(&controls.thread))) goto done;
-    input_running = true;
+    if (controls.ui) hidInitializeTouchScreen();
+    if (physical_input) {
+        padInitializeDefault(&physical_pad.pad);
+    } else {
+        if (R_FAILED(threadCreate(&controls.thread, input_worker, &controls, NULL, 16 * 1024,
+                                  0x2A, -2))) goto done;
+        input_created = true;
+        if (R_FAILED(threadStart(&controls.thread))) goto done;
+        input_running = true;
+    }
 
     bool suspended = false;
     bool audio_started = false;
@@ -441,6 +640,10 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
             }
             read_inputs(&controls, NULL, 0);
             if (!suspended) {
+                physical_pad.connected = false;
+                physical_pad.buttons = 0;
+                memset(physical_pad.axes, 0, sizeof(physical_pad.axes));
+                if (controls.ui) cancel_touches(&touches, events, &count, timestamp);
                 for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
                     if (held & (1u << bindings[i].action))
                         events[count++] = (EngineEvent){ timestamp, bindings[i].action, 0 };
@@ -452,16 +655,20 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
         }
         if (focused && suspended) {
             read_inputs(&controls, NULL, 0);
+            touches.initialized = false;
             events[count++] = (EngineEvent){ timestamp, ENGINE_RESUME, 1 };
             suspended = false;
         }
         if (focused && count == 0) {
-            count = read_inputs(&controls, events, ENGINE_MAX_INPUTS);
+            count = physical_input ? read_physical_pad(&physical_pad, controls.ui, events)
+                                   : read_inputs(&controls, events, ENGINE_MAX_INPUTS);
             for (uint32_t i = 0; i < count; ++i) {
+                if (events[i].action >= 32) continue;
                 uint32_t bit = 1u << events[i].action;
                 if (events[i].pressed) held |= bit;
                 else held &= ~bit;
             }
+            if (controls.ui) read_touches(&touches, events, &count);
         }
         if (!focused && count == 0) {
             svcSleepThread(8000000);

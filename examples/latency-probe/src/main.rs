@@ -1,6 +1,6 @@
 fn main() {
-    #[cfg(target_os = "macos")]
-    latency_probe::run().expect("macOS device check failed");
-    #[cfg(not(target_os = "macos"))]
-    eprintln!("Build this hardware probe for macOS or Nintendo Switch.");
+    #[cfg(any(target_os = "macos", windows))]
+    latency_probe::run().expect("desktop device check failed");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    eprintln!("Build this hardware probe for macOS, Windows or Nintendo Switch.");
 }

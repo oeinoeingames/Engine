@@ -45,7 +45,9 @@ assert_eq!(world.get::<Position>(player).unwrap().0, 2.0);
 
 **2D**는 `graphics::Canvas`의 RGBA8 직선 알파 버퍼에 그린다. `paint` 안에서 `DrawList`에 직사각형, `sprite`, `image`, `tiles`, `text`를 쌓는다. `clipped`는 사각 마스크를 중첩할 수 있다. 레이어 안의 그리기 순서는 유지한다. Zig가 배치를 처리하고 호스트가 가까운 픽셀을 선택해 확대한다. `Atlas::animation`은 프레임 번호로 셀을 선택한다.
 
-기본 글꼴은 5×7 영문·숫자·일부 기호, 현대 한글 완성형 11,172자와 호환 자모를 지원한다. 한글은 17×17 비트맵을 조합한다. `text_width`와 `fit_text`는 한글 최소 폭과 혼합 문자열을 반영한다. 여기서 지원하지 않는 문자는 물음표가 된다. 복잡한 문자 조판이나 범용 시스템 글꼴 로딩은 제공하지 않는다.
+`DrawList::text`는 엔진에 내장된 [나눔고딕 Bold](https://github.com/google/fonts/tree/main/ofl/nanumgothic)의 윤곽선을 안티앨리어싱해 그린다. 현대 한글 완성형 11,172자와 영문 대소문자를 함께 쓸 수 있다. 글자마다 폭이 다르므로 가운데 정렬에는 `text_width`, 한 줄에 들어갈 문자열을 고를 때는 `fit_text`를 사용한다. `Canvas::scaled(640, 360, 2)`로 만들면 그리기 좌표는 640×360으로 유지하면서 1280×720 버퍼에 글자를 그린다.
+
+글꼴의 [저작권 및 SIL Open Font License 1.1 원문](../crates/engine/fonts/OFL.txt)은 Mac 앱의 `Contents/Resources`, Switch NRO의 RomFS와 SD 카드용 ZIP의 `switch` 폴더에 `NanumGothic-OFL.txt`로 포함된다.
 
 **3D**는 [scene](../crates/scene/README.md)의 카메라, 메시, 스키닝, 애니메이션, 프러스텀 컬링과 LOD를 쓴다. `SceneBuilder::begin`에 카메라와 방향광을 주고 `set_point_lights`로 반경이 있는 점광원 두 개를 설정할 수 있다. GGX 기반 전방 셰이딩, 반구 환경광, 방향광의 3×3 PCF 그림자, 톤 매핑과 재질 텍스처를 처리한다. UI는 마지막에 합성된다.
 
@@ -54,6 +56,76 @@ assert_eq!(world.get::<Position>(player).unwrap().0, 2.0);
 [Observatory](../examples/observatory/src/lib.rs)는 `ModelAsset`의 인스턴스를 만들어 셰이프 키와 관절을 함께 재생하고 HUD를 그린다. [모델·애니메이션·HDR](models.md)에서 `engine::animation::Clip<T>`, 스프라이트 시퀀스와 3D 애니메이터의 사용법을 확인할 수 있다.
 
 `PhysicsWorld`는 유한 구간 레이와 정적 박스에 대한 이동 AABB 충돌, 미끄러짐을 지원한다. 충돌 검사를 고정 틱에서 실행한다. 음원 가림과 렌더링에 같은 벽의 경계를 사용한 예제는 `Stage::speaker`에 있다.
+
+## 안티앨리어싱
+
+게임의 그래픽 프리셋과 독립적으로 3D 장면의 안티앨리어싱을 바꿀 수 있다. `3d` 기능이 켜진 게임은 시작할 때 `app.world`에서, 실행 중에는 `Game::tick`에 전달된 `world`에서 호출한다. 다음 렌더링부터 적용되고 다시 호출할 때까지 유지된다.
+
+```rust
+# #[cfg(feature="3d")] {
+use engine::{scene::AntiAliasing, world::World};
+# let mut world = World::default();
+world.set_anti_aliasing(AntiAliasing::Fxaa);
+# assert_eq!(world.anti_aliasing_override(), Some(AntiAliasing::Fxaa));
+# }
+```
+
+| 모드 | 처리 방식 |
+|---|---|
+| `Off` | 단일 샘플로 렌더링한다. 후처리를 생략한다. |
+| `Fxaa` | 3D 화면의 밝기 차이를 분석해 경계 방향으로 색을 섞는다. 가는 무늬가 부드러워질 수 있다. |
+| `Msaa2x` | 픽셀당 두 샘플로 삼각형 경계를 처리한다. |
+| `Msaa4x` | 픽셀당 네 샘플을 사용한다. 2×보다 색상과 깊이 버퍼가 더 크다. |
+
+Mac Metal과 Switch deko3d에서 지원한다. Metal은 요청한 샘플 수를 지원하지 않으면 FXAA를 적용한다. 2D 전용 화면, HUD와 글자에는 이 필터를 적용하지 않는다. 디버그 뷰와 CPU 참조 렌더러는 단일 샘플을 유지한다.
+
+`world.anti_aliasing_override()`는 요청한 설정을 돌려준다. `world.clear_anti_aliasing_override()`를 호출하면 장면별 설정을 다시 사용한다. 직접 프레임을 구성하는 코드는 `SceneBuilder::set_anti_aliasing` 또는 `EngineScene::set_anti_aliasing`을 쓴다. 빌더는 `begin` 이후에도 설정을 유지한다. 생성 직후의 기본값은 `Off`다.
+
+[Alpine](../examples/alpine/src/lib.rs)은 4×로 시작한다. Space로 물결을 멈추고 W를 누르면 끄기 → FXAA → 2× → 4× 순서로 전환한다. Switch는 −와 ZL을 사용한다. Mac에서 Alpine 앱을 빌드한 뒤 `python3 scripts/verify-aa.py`를 실행하면 [전환 리플레이](../examples/alpine/replays/aa.json)의 동일 시점별 캡처를 비교할 수 있다.
+
+## 창 크기에 맞춰 UI 배치하기
+
+[UI Gallery](../examples/ui-gallery/src/lib.rs)는 배경 위에 제목을 고정하고, 아래 버튼은 여유 폭에 맞춰 늘리거나 다음 줄로 넘긴다. `./engine run --project examples/ui-gallery`로 연 다음 창 너비를 줄여 본다.
+
+![UI Gallery의 풍경 편집 화면](preview/gallery.png)
+
+```rust
+use engine::ui::{Ui, Style};
+use engine::host::UiInput;
+
+let mut ui = Ui::new();
+let root = ui.root();
+ui.set_style(root, Style::row().padding(12).gap(8).wrap());
+for (id, label) in [(1, "구름"), (2, "숲"), (3, "물결")] {
+    ui.button(root, id, label, Style::default().size(96, 36).grow(1.).font(2));
+}
+let badge = ui.label(root, "PREVIEW", Style::default().fixed(12, 138, 80, 20));
+ui.layout(320, 180);
+ui.focus(1);
+assert_eq!(ui.input(UiInput::Activate), Some(1));
+assert_eq!(ui.bounds(badge).x, 12);
+```
+
+1. 게임 생성 시 `Canvas::scaled(640, 360, 2)`를 만들고 같은 배율로 `app.enable_ui(2)`를 호출한다. 네이티브 실행에는 `host::Options { ui: true, ..Default::default() }`를 쓴다. 헤드리스 모드에는 캔버스가 필요 없다.
+2. `Game::tick`에서 `t.ui`를 순서대로 순회한다. `UiInput::Resize {width, height}`는 논리 단위다. 크기나 문구, 스타일이 바뀌면 `ui.layout(width.into(), height.into())`을 호출한다. `fixed`는 부모의 왼쪽 위를 기준으로 하며 Flex 공간을 차지하지 않는다. 부모 밖의 영역은 표시와 클릭에서 모두 제외된다.
+3. 다른 입력은 `ui.input(event)`에 넘긴다. 반환된 버튼 ID로 게임 상태를 바꾼다. 마우스와 터치는 같은 버튼 안에서 누르고 놓아야 한다. 입력 좌표는 왼쪽 위부터 각 축 0~65535이며 마우스 ID는 0이다. Switch는 최대 10개의 터치를 구분한다. 방향 이동은 현재 배치에서 다음 버튼을 고르고 A로 실행한다. Mac은 방향키와 게임패드를 지원하며 예제는 Enter도 처리한다.
+4. `Game::draw`에서 `canvas.paint(|d| ui.draw(d))`를 호출한다. 직접 그리는 장식에는 `ui.bounds(node)`를 쓴다. 이벤트를 직접 재현하는 테스트는 [예제 테스트](../examples/ui-gallery/src/lib.rs)를 참고한다.
+
+## 매핑된 게임 입력 기록
+
+SDK 리플레이의 버전 1은 기존 버튼 이름과 `down` 값을 사용한다. 버전 2는 각 이벤트에 48kHz 시간의 `sample`, 게임에서 지정한 정수 `action` ID, 정규화된 정수 `value`를 사용한다. 범위는 −32767~32767이며, 디지털 버튼을 누르면 32767, 놓으면 0이다. 마우스 상대 이동도 액션으로 매핑해 기록할 수 있다. 메뉴와 플레이의 컨텍스트 전환은 게임 상태가 결정한다.
+
+1. `Game::tick`에서 `mapper.update_tick(t.physical, t.replayed_actions)`로 입력을 갱신한다. `Game::action_changes`는 `mapper.changes()`를 돌려준다.
+2. 게임이 시작되기 전에 `app.start_action_recording()`을 호출한다. 실행이 끝나면 `testing::write_action_recording(path, seed, &mut app)`으로 파일을 저장한다. 틱별 관찰값을 추가하려면 `Trace::from_recording`에 `checks`를 전달한다.
+3. 같은 초기 설정과 체크포인트로 `./engine replay <파일> --project <폴더> --json`을 실행해 `state`, `checks`, `passed`를 확인한다.
+
+## 숫자 키패드 입력
+
+Windows와 macOS에서 `Game::cursor()`를 구현하면 활성 게임 창의 커서를 선택할 수 있다. `Application`을 직접 구현하는 경우에는 `Application::cursor()`를 사용한다. 기본값은 `Cursor::Arrow`이며 `Hand`, `IBeam`, `Crosshair`, `ResizeHorizontal`, `ResizeVertical`, `Hidden`을 선택할 수 있다. [UI Gallery](../examples/ui-gallery/src/lib.rs)는 `Ui::hovered()`로 버튼 위에 손 모양을 표시한다.
+
+`Game::pointer_captured()`는 실행 중 마우스 고정을 제어한다. `ui`와 `mouse_look`을 켠 창에서 `false`를 반환하면 커서가 풀리고 `UiInput::Pointer` 이벤트를 받는다. 기본값인 `true`를 반환하면 활성 게임 창에서 포인터를 고정하고 `UiInput::Look` 이벤트를 받는다.
+
+`host::Options { keypad: true, ..Default::default() }`로 실행하면 레인 키 대신 `Action::Digit0`~`Digit9`, `Control`, `MoveUp`·`MoveLeft`·`MoveDown`·`MoveRight`(WASD), `TurnLeft`·`TurnRight`(Q/E)를 받는다. F와 `~`(1 왼쪽 키)는 `ToggleWall`이다. `Control`을 누른 동안에도 숫자가 전달된다. 순서가 중요하면 `Tick::events`를 읽고 `Action::digit()`으로 숫자를 꺼낸다. 앱이 비활성화되면 해제 이벤트 없이 `Buttons`가 초기화되므로 `held(Action::Control)`도 확인한다. `ui: true, mouse_look: true`를 함께 주면 창이 활성화된 동안 포인터를 숨겨 고정하고 상대 이동량을 `UiInput::Look`으로 보낸다. 앱을 전환하거나 끝내면 포인터를 돌려준다. Windows와 macOS에서 지원한다. 키패드가 없는 Mac에서는 `,` `kl;` `iop` `890`이 `0` `123` `456` `789`다. [combine-magic-mvp](../../combine-magic-mvp/README.md)와 [sword-mvp](../../sword-mvp/README.md)가 이 입력을 쓴다.
 
 ## 오디오
 
@@ -74,7 +146,7 @@ assert_eq!(world.get::<Position>(player).unwrap().0, 2.0);
 - `Budget::adaptive`는 물리 메모리 절반과 8GiB 중 작은 값을 상한으로 정한다. 기기 정보를 알 수 없으면 2,048MiB로 시작한다. 명시한 `budget_mib`는 고정 상한이다. Switch에서는 사용 가능한 힙 크기로 한 번 더 제한한다.
 - 기본 안전 여유는 3/16이다. `Cache<T>`는 바이트 단위 LRU이고 필수 항목을 고정할 수 있다. 경고 시 캐시 목표를 절반으로, 심각한 압박에서는 0으로 낮춘다. 여유가 5회 연속 확인될 때만 상한을 단계적으로 늘린다. Night Relay는 1초 간격으로 표본을 읽고 사용하지 않는 배경과 장면을 반환한다.
 - `FrameArena`는 프레임마다 초기화할 수 있는 임시 버퍼다. `Jobs::for_each_chunk`는 데스크톱에서 최대 8개의 작업자로 분할하고 프리스탠딩 환경에서는 호출 스레드에서 순서대로 처리한다.
-- [호스트 ABI 6](../include/engine_host.h)의 64비트 크기는 EngineVertex 112, EngineScene 272, EngineFrame 376, EngineOptions 88, EngineStats 104, EngineSample 192바이트다. 호스트는 다음 `update` 전에 게임이 빌려준 그림과 정점을 소비하거나 복사한다. `will_present`가 거짓이면 입력과 오디오를 진행하고 표본을 새로 만들지 않는다. 오디오 컨텍스트는 별도로 유지하고 두 콜백을 정지한 뒤 제어를 반환한다.
+- [호스트 ABI 7](../include/engine_host.h)의 64비트 크기는 EngineVertex 112, EngineScene 272, EngineFrame 376, EngineOptions 96, EngineStats 104, EngineSample 192바이트다. 호스트는 다음 `update` 전에 게임이 빌려준 그림과 정점을 소비하거나 복사한다. `will_present`가 거짓이면 입력과 오디오를 진행하고 표본을 새로 만들지 않는다. 오디오 컨텍스트는 별도로 유지하고 두 콜백을 정지한 뒤 제어를 반환한다.
 - 메모리 상한 검사, 추정 작업 집합, 실제 프로세스·GPU 표본은 서로 역할이 다르다. 공유 메모리의 프로세스 값과 GPU 값을 합산해 사용량을 계산하지 않는다. 외부 Rust 게임이 직접 할당한 메모리를 강제로 회수하지는 않는다.
 
 ## 게임별 서비스

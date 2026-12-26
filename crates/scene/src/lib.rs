@@ -3,6 +3,7 @@
 extern crate alloc;
 
 mod animation;
+mod camera;
 mod environment;
 mod math;
 pub use environment::Environment;
@@ -16,11 +17,15 @@ mod surface;
 pub use surface::SurfaceMaps;
 
 pub use animation::{AnimationClip, Joint, Keyframe, Rig, RigError, SkinWeights, Transform};
+pub use camera::{Camera2d, OrbitCamera};
 pub use math::{Mat4, Quat, Vec2, Vec3};
 pub use mesh::{
     Camera, DirectionalLight, Lod, Material, Mesh, MeshError, MeshInstance, NormalMap, SceneBuilder,
 };
-pub use physics::{Aabb, PhysicsBody, PhysicsWorld, RayHit};
+pub use physics::{
+    Aabb, CharacterController, ColliderKind, CollisionFilter, PhysicsBody, PhysicsWorld, RayHit,
+    TriggerEvent, TriggerPhase, TriggerTracker,
+};
 pub use raster::{
     DebugSettings, DebugView, PixelProbe, RasterError, ReferenceRenderer, SurfaceSample,
 };
@@ -77,6 +82,38 @@ pub struct EngineScene {
     pub clear_rgb: [f32; 3],
     pub pad: f32,
     pub points: [PointLight; 2],
+}
+
+/// Anti-aliasing for the 3D pass. Values match EngineAntiAliasing.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+#[serde(rename_all = "lowercase")]
+pub enum AntiAliasing {
+    #[default]
+    Off = 0,
+    Fxaa = 1,
+    Msaa2x = 2,
+    Msaa4x = 4,
+}
+impl EngineScene {
+    pub fn set_anti_aliasing(&mut self, mode: AntiAliasing) {
+        self.reserved = mode as u8 as f32;
+    }
+    pub fn anti_aliasing(&self) -> AntiAliasing {
+        match self.reserved {
+            1. => AntiAliasing::Fxaa,
+            2. => AntiAliasing::Msaa2x,
+            4. => AntiAliasing::Msaa4x,
+            _ => AntiAliasing::Off,
+        }
+    }
+    pub fn set_msaa_4x(&mut self, enabled: bool) {
+        self.set_anti_aliasing(if enabled {
+            AntiAliasing::Msaa4x
+        } else {
+            AntiAliasing::Off
+        });
+    }
 }
 
 impl Default for EngineScene {

@@ -3,13 +3,16 @@ use anyhow::{bail, ensure, Context, Result};
 use engine::{
     audio::AudioRenderer,
     host::{Application, Flow, Picture},
+    progress::{load_settings, save_settings},
     time::{samples_to_ns, SAMPLES_PER_TICK},
 };
 use game::{perfect, Content, Replay, Save, Session};
 use serde_json::{json, Value};
 use std::{
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Instant,
 };
 
@@ -29,6 +32,10 @@ pub fn execute(
     test: bool,
     offset_override: Option<i32>,
 ) -> Result<Value> {
+    ensure!(
+        !options.device || cfg!(all(any(target_os = "macos", windows), feature = "host")),
+        "--device requires a Windows or macOS host"
+    );
     ensure!(
         !options.device || (test && options.script.is_none()),
         "--device is for engine test with generated live input"
@@ -58,7 +65,7 @@ pub fn execute(
     );
     ensure!(
         options.capture.is_none() || headless || options.offscreen,
-        "use --offscreen for a Metal capture"
+        "use --offscreen for a capture"
     );
     let live_trace = options.device.then(|| perfect(&content, seed));
     let mut script = if options.device {
@@ -122,6 +129,12 @@ pub fn execute(
         && !options.device
         && options.save.is_none()
         && options.storage_dir.is_none();
+    let player_settings = cfg!(all(any(target_os = "macos", windows), feature = "host"))
+        && !headless
+        && !options.offscreen
+        && !options.device
+        && !options.hide_ui
+        && !scripted;
     let store = if let Some(dir) = &options.storage_dir {
         Some(engine::storage::Storage::directory(dir, 1024 * 1024)?)
     } else if use_default_store {
@@ -132,12 +145,16 @@ pub fn execute(
     } else {
         None
     };
-    let save = options.save.clone().or_else(|| {
-        use_default_store.then(|| {
-            let slot = content.save_slot();
-            default_save(if slot == 0 { content.chart_id() } else { slot })
-        })
-    });
+    let legacy_save = || {
+        let slot = content.save_slot();
+        default_save(if slot == 0 { content.chart_id() } else { slot })
+    };
+    let save = options
+        .save
+        .clone()
+        .or_else(|| use_default_store.then(legacy_save));
+    let legacy_settings_score =
+        (player_settings && options.storage_dir.is_none()).then(legacy_save);
     let saved = match (store.as_ref().and_then(|s| s.get("score")), &save) {
         (Some(bytes), _) => bytes.to_vec(),
         (None, Some(f)) if store.as_ref().is_none_or(|s| s.generation() == 0) && f.exists() => {
@@ -158,6 +175,18 @@ pub fn execute(
         .profile
         .as_ref()
         .map(|_| content.workload_id(script.as_ref().or(live_trace.as_ref())));
+    let store = store.map(|store| Rc::new(RefCell::new(store)));
+    let settings_store = if player_settings {
+        if let Some(store) = &store {
+            Some(Rc::clone(store))
+        } else {
+            // A custom score file does not replace the game's settings store.
+            let store = engine::storage::Storage::open(&content.storage_name(), 1024 * 1024)?;
+            Some(Rc::new(RefCell::new(store)))
+        }
+    } else {
+        None
+    };
     let (mut session, mut renderer) = Session::new(
         content,
         &saved,
@@ -170,10 +199,36 @@ pub fn execute(
     if options.record.is_some() {
         session.record(recording_seed);
     }
-    if let Some(mut store) = store {
+    if let Some(store) = settings_store {
+        let mut preferences = load_settings(&store.borrow()).value;
+        session.enable_render_settings(preferences.render_resolution, move |resolution| {
+            let mut store = store.borrow_mut();
+            // Preserve fallback progress when settings make the first commit.
+            if store.generation() == 0 {
+                if let Some(path) = legacy_settings_score
+                    .as_deref()
+                    .filter(|path| path.exists())
+                {
+                    let bytes = read(path).map_err(|e| e.to_string())?;
+                    let score = Save::load(&bytes, chart_id);
+                    let data = serde_json::to_vec(&score).map_err(|e| e.to_string())?;
+                    store.put("score", &data).map_err(|e| e.to_string())?;
+                }
+            }
+            let mut updated = preferences.clone();
+            updated.render_resolution = resolution;
+            save_settings(&mut store, &updated).map_err(|e| e.to_string())?;
+            preferences = updated;
+            Ok(())
+        });
+    }
+    if let Some(store) = store {
         session.save_writer = Some(Box::new(move |s: &Save| {
             let data = serde_json::to_vec(s).map_err(|e| e.to_string())?;
-            store.put("score", &data).map_err(|e| e.to_string())
+            store
+                .borrow_mut()
+                .put("score", &data)
+                .map_err(|e| e.to_string())
         }));
     } else if let Some(path) = save {
         session.save_writer = Some(Box::new(move |s: &Save| {
@@ -412,30 +467,20 @@ fn capture_image(
             .map_err(|e| anyhow::anyhow!("reference render failed: {e:?}"))?
             .to_vec();
         if let Some(overlay) = picture.overlay {
-            ensure!(
-                overlay.bytes().len() == pixels.len(),
-                "overlay size mismatch"
+            let bounds = overlay.bounds();
+            crate::profile::snapshot::combine(
+                &mut pixels,
+                w,
+                h,
+                (bounds.w as u32, bounds.h as u32, overlay.bytes()),
             );
-            for (bg, fg) in pixels
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(overlay.bytes().as_chunks::<4>().0)
-            {
-                let a = u32::from(fg[3]);
-                for i in 0..3 {
-                    bg[i] =
-                        ((u32::from(fg[i]) * a + u32::from(bg[i]) * (255 - a) + 127) / 255) as u8
-                }
-                bg[3] = 255;
-            }
         }
         return import::write_png(path, w, h, &pixels);
     }
     let t = picture.overlay.context("no rendered frame")?;
     import::write_png(path, t.bounds().w as u32, t.bounds().h as u32, t.bytes())
 }
-#[cfg(all(target_os = "macos", feature = "host"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "host"))]
 fn native(
     session: &mut Session<'_>,
     audio: &mut AudioRenderer,
@@ -477,15 +522,50 @@ fn native(
     } else {
         run_profiled(session, audio, config, &mut recording.samples)
     }
-    .map_err(|code| anyhow::anyhow!("macOS host failed ({code})"))?;
+    .map_err(|code| {
+        if cfg!(windows) && o.device && code == -5 {
+            anyhow::anyhow!("--device requires a working default WASAPI output")
+        } else {
+            anyhow::anyhow!("native host failed ({code})")
+        }
+    })?;
+    if o.device {
+        ensure!(
+            stats.frames > 0 && stats.audio_frames > 0,
+            "--device requires both graphics frames and audio callbacks"
+        );
+    }
     recording.samples.truncate(stats.profile_count as usize);
-    Ok(
-        json!({"backend":if o.offscreen{"metal-offscreen"}else if o.device{"macos-device"}else{"macos"},"frames":stats.frames,"audio_frames":stats.audio_frames,
+    #[cfg(windows)]
+    let backend = if o.offscreen {
+        "windows-software"
+    } else {
+        engine::host::windows_backend().unwrap_or("windows")
+    };
+    #[cfg(target_os = "macos")]
+    let backend = if o.offscreen {
+        "metal-offscreen"
+    } else if o.device {
+        "macos-device"
+    } else {
+        "macos"
+    };
+    #[cfg(windows)]
+    if o.device {
+        ensure!(
+            matches!(backend, "dx12" | "vulkan"),
+            "--device requires a Direct3D 12 or Vulkan graphics device"
+        );
+    }
+    let mut metrics = json!({"backend":backend,"frames":stats.frames,"audio_frames":stats.audio_frames,
         "device_underruns":stats.underruns,"input_drops":stats.input_drops,"cpu_p95_ns":stats.cpu_p95_ns,"cpu_p99_ns":stats.cpu_p99_ns,
-        "gpu_p95_ns":stats.gpu_p95_ns,"gpu_p99_ns":stats.gpu_p99_ns,"peak_bytes":stats.peak_bytes,"gpu_bytes":stats.gpu_bytes,"display":crate::display::Paths::stats(&stats)}),
-    )
+        "gpu_p95_ns":stats.gpu_p95_ns,"gpu_p99_ns":stats.gpu_p99_ns,"peak_bytes":stats.peak_bytes,"gpu_bytes":stats.gpu_bytes,"display":crate::display::Paths::stats(&stats)});
+    if o.device {
+        metrics["audio_backend"] = json!(if cfg!(windows) { "wasapi" } else { "coreaudio" });
+    }
+    Ok(metrics)
 }
-#[cfg(not(all(target_os = "macos", feature = "host")))]
+#[cfg(not(all(any(target_os = "macos", windows), feature = "host")))]
 fn native(
     _: &mut Session<'_>,
     _: &mut AudioRenderer,
@@ -494,19 +574,19 @@ fn native(
     _: Option<&Replay>,
     _: &mut crate::profile::Run,
 ) -> Result<Value> {
-    bail!("native mode needs the macOS host feature. Use --headless")
+    bail!("native mode needs a Windows or macOS host. Use --headless")
 }
 
-/// Drive the *live* input API using Core Audio's presentation timestamp. Never
+/// Drive the *live* input API using the native presentation timestamp. Never
 /// mutate game state, advance a virtual clock or inject system-wide key events.
-#[cfg(all(target_os = "macos", feature = "host"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "host"))]
 struct DeviceDriver<'a, 'b> {
     session: &'a mut Session<'b>,
     trace: &'a Replay,
     next: usize,
     start: Option<u64>,
 }
-#[cfg(all(target_os = "macos", feature = "host"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "host"))]
 impl Application for DeviceDriver<'_, '_> {
     fn set_presenting(&mut self, present: bool) {
         self.session.set_presenting(present);

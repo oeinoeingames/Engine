@@ -452,6 +452,9 @@ pub fn validate(data: &[u8], overrides: &Overrides) -> Result<Value> {
 }
 pub fn embedded() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    #[cfg(windows)]
+    let pak = exe.parent()?.join("game.pak");
+    #[cfg(not(windows))]
     let pak = exe.parent()?.parent()?.join("Resources/game.pak");
     pak.is_file().then_some(pak)
 }

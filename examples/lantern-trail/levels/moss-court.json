@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "properties": {
+    "label": "MOSS COURT",
+    "label_ko": "이끼 뜰",
+    "width": 30,
+    "height": 14,
+    "ground": [
+      "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+      "~gg~gmgm~gm~mg~ggmg~gm~gg~mgm~",
+      "~mggmmggmggmggmmggmggmggmggmm~",
+      "~mmmmggggggggggggggmmmmmmmmmg~",
+      "~mmgggmsgggmgggmmgggmmggmmggg~",
+      "~gmgmgmpmgmgmgmgmgmggggggmgmg~",
+      "~ggmggpspggmggmpppmmggmmppsgg~",
+      "~pppppppppppppppppppppppppppp~",
+      "~ggmmggmmggmmggmgggmgggmggmmg~",
+      "~mggggggmgmgmgmgmgmgmgmgmgggg~",
+      "~mmggmmgggmmgggmgggmmgggmmggm~",
+      "~mmmmmmmggggggggggggggmmmmmmm~",
+      "~gm~gmgg~gg~mg~mggm~gm~gg~ggm~",
+      "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    ],
+    "decor": [
+      "r....r....rr....rr....rr....r.",
+      "...r......f.f....fbr......f...",
+      ".f..f......f..f....b.f..f..f..",
+      "r........b.........fffff......",
+      "..f........f....f....f.b.f...r",
+      "..f.fbf.f.f..............f.fbr",
+      "...f..........f...f.b.f.......",
+      "..............................",
+      "r...f.b.f...f......f...f...f..",
+      ".f..............f.f.fbf.f.....",
+      ".f.b.f....f....f...f....f.b.fr",
+      "...fffff.........b........fffr",
+      "..f..f.br...f..f......r..r..f.",
+      "r....r.r.r....r.r....r.r....r."
+    ]
+  },
+  "objects": [
+    {
+      "id": "tiles",
+      "kind": "tilemap",
+      "asset": "twilight-tiles"
+    },
+    {
+      "id": "fern-light",
+      "position": [
+        120,
+        64,
+        0
+      ],
+      "prefab": "ember"
+    },
+    {
+      "id": "river-light",
+      "position": [
+        280,
+        112,
+        0
+      ],
+      "prefab": "ember"
+    },
+    {
+      "id": "waystone",
+      "position": [
+        212,
+        112,
+        0
+      ],
+      "prefab": "waystone"
+    },
+    {
+      "id": "arch",
+      "position": [
+        448,
+        112,
+        0
+      ],
+      "prefab": "gate"
+    },
+    {
+      "id": "ruin-1",
+      "position": [
+        80,
+        52,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          40,
+          20
+        ]
+      }
+    },
+    {
+      "id": "ruin-2",
+      "position": [
+        195,
+        71,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          56,
+          22
+        ]
+      }
+    },
+    {
+      "id": "ruin-3",
+      "position": [
+        252,
+        156,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          80,
+          28
+        ]
+      }
+    },
+    {
+      "id": "ruin-4",
+      "position": [
+        365,
+        70,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          75,
+          24
+        ]
+      }
+    },
+    {
+      "id": "ruin-5",
+      "position": [
+        397,
+        169,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          48,
+          24
+        ]
+      }
+    }
+  ],
+  "spawns": [
+    {
+      "id": "west",
+      "position": [
+        40,
+        112,
+        0
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "trigger": "arch",
+      "target": {
+        "scene": "tidal-garden",
+        "spawn": "west"
+      }
+    }
+  ]
+}

@@ -75,7 +75,7 @@ fn tower(d: &mut DrawList<'_, '_>, x: i32, y: i32, height: i32) {
     d.fill(x - 7, y + 26, 14, 1, PINK);
 }
 pub fn city(seed: u64) -> Canvas {
-    let mut map = Canvas::new(W as u32, H as u32).unwrap();
+    let mut map = Canvas::scaled(W as u32, H as u32, 2).unwrap();
     let mut rng = Rng::new(seed ^ 0x7fd49a);
     map.paint(|d| {
         let stops = [

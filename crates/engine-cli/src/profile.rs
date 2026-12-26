@@ -267,6 +267,12 @@ impl Run {
         }
         let backend = if headless {
             "virtual"
+        } else if cfg!(windows) {
+            if o.offscreen {
+                "windows-software"
+            } else {
+                "windows"
+            }
         } else if o.offscreen {
             "metal-offscreen"
         } else if o.device {
@@ -286,7 +292,7 @@ impl Run {
         info.warmup = args.warmup;
         info.frame_hz = args.hz;
         info.budget_mib = c.budget_mib;
-        info.gpu_split = active && !headless && !args.combined_gpu;
+        info.gpu_split = cfg!(target_os = "macos") && active && !headless && !args.combined_gpu;
         info.view = o.display.view.clone().unwrap_or_else(|| "lit".into());
         info.exposure_ev = o.display.ev();
         info.hdr = o.display.hdr.clone().unwrap_or_default();
@@ -322,7 +328,7 @@ impl Run {
             dump: args.ram_dump,
         })
     }
-    #[cfg(all(target_os = "macos", feature = "host"))]
+    #[cfg(all(any(target_os = "macos", windows), feature = "host"))]
     pub fn split(&self) -> bool {
         self.info.gpu_split
     }
@@ -332,6 +338,9 @@ impl Run {
         };
         let (mut details, frame) = session.take_profile();
         let mut p = self.info;
+        if let Some(backend) = perf["backend"].as_str() {
+            p.backend = backend.into();
+        }
         p.samples = self.samples;
         p.total_frames = perf["frames"].as_u64().unwrap_or(p.samples.len() as u64);
         p.samples.truncate(p.total_frames as usize);

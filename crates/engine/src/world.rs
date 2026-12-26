@@ -44,12 +44,28 @@ impl dyn Erased {
 }
 #[derive(Default)]
 pub struct World {
+    #[cfg(feature = "3d")]
+    pub(crate) aa: Option<scene::AntiAliasing>,
     slots: Vec<Slot>,
     free: Vec<u32>,
     stores: Vec<(TypeId, Box<dyn Erased>)>,
     len: usize,
 }
 impl World {
+    /// Override the scene's native AA until changed or cleared.
+    #[cfg(feature = "3d")]
+    pub fn set_anti_aliasing(&mut self, mode: scene::AntiAliasing) {
+        self.aa = Some(mode);
+    }
+    #[cfg(feature = "3d")]
+    pub fn clear_anti_aliasing_override(&mut self) {
+        self.aa = None;
+    }
+    #[cfg(feature = "3d")]
+    pub fn anti_aliasing_override(&self) -> Option<scene::AntiAliasing> {
+        self.aa
+    }
+
     pub fn spawn(&mut self) -> Entity {
         let index = self.free.pop().unwrap_or_else(|| {
             let id = self.slots.len().try_into().expect("entity limit exceeded");

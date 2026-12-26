@@ -1,9 +1,10 @@
 //! A small fixed-timestep runner for Rust games. Implement the Game trait or use
 //! the lower-level host::Application directly (e.g. for an audio-master clock).
 use crate::{
+    actions::{ActionChange, PhysicalInput, TimedActionChange, FULL_SCALE},
     diagnostics::{Allocations, Detail, FrameCapture, Marker, Recorder, Timer, Zones},
     graphics::Canvas,
-    host::{Action, Application, Flow, Input, Picture},
+    host::{Action, Application, Cursor, Flow, Input, Picture, UiInput},
     time::{ns_to_samples, FixedClock, SAMPLES_PER_TICK},
     world::World,
 };
@@ -49,14 +50,41 @@ pub struct Tick<'a> {
     pub sample: u64,
     pub buttons: Buttons,
     pub events: &'a [GameEvent],
+    pub ui: &'a [UiInput],
+    /// Ordered physical events for games that opt in. Includes legacy fallback events.
+    pub physical: &'a [PhysicalInput],
+    /// Mapped changes when replaying normalized input. Some(empty) still means replay.
+    pub replayed_actions: Option<&'a [ActionChange]>,
 }
 pub trait Game {
     fn tick(&mut self, world: &mut World, time: Tick<'_>, audio: &mut AudioControl) -> Flow;
+    /// Request physical keyboard, pointer and gamepad events instead of legacy gameplay buttons.
+    fn physical_input(&self) -> bool {
+        false
+    }
+    /// Report the ordered changes consumed by the game during its last tick.
+    fn action_changes(&self) -> &[ActionChange] {
+        &[]
+    }
     /// Prepare any 3D vertices, materials or custom overlay before presentation.
     /// Rendering hooks are skipped for headless instances.
     fn prepare_render(&mut self, _world: &World, _alpha: f32) {}
     fn picture(&self) -> Picture<'_> {
         Picture::default()
+    }
+    /// Return the cursor to display in the game window on Windows and macOS.
+    fn cursor(&self) -> Cursor {
+        Cursor::Arrow
+    }
+    /// Return false to release mouse look and receive normal pointer events.
+    /// This applies to interactive Windows and macOS hosts with mouse look enabled.
+    fn pointer_captured(&self) -> bool {
+        true
+    }
+    /// Set a live macOS or Windows game's internal render extent. Supported
+    /// sizes are documented on `Application::render_resolution`.
+    fn render_resolution(&self) -> Option<(u32, u32)> {
+        None
     }
     /// Optional custom counters sampled on the game thread during profiling.
     fn profile(&self, _detail: &mut Detail) {}
@@ -74,6 +102,8 @@ pub trait Game {
 }
 
 pub struct Runtime<G> {
+    #[cfg(feature = "3d")]
+    configured_scene: Option<scene::EngineScene>,
     pub game: G,
     pub world: World,
     pub audio: AudioControl,
@@ -85,6 +115,15 @@ pub struct Runtime<G> {
     suspended: bool,
     input: Buttons,
     pending: Vec<GameEvent>,
+    pending_physical: Vec<(u64, PhysicalInput)>,
+    tick_physical: Vec<PhysicalInput>,
+    action_replay: Option<Vec<TimedActionChange>>,
+    replay_read: usize,
+    tick_replay: Vec<ActionChange>,
+    action_recording: Option<Vec<TimedActionChange>>,
+    ui_density: u16,
+    pending_ui: Vec<(u64, UiInput)>,
+    tick_ui: Vec<UiInput>,
     flow: Flow,
     presenting: bool,
     recorder: Recorder,
@@ -103,6 +142,8 @@ impl<G: Game> Runtime<G> {
                 game,
                 world,
                 audio,
+                #[cfg(feature = "3d")]
+                configured_scene: None,
                 rendering: canvas.is_some(),
                 canvas,
                 clock: FixedClock::default(),
@@ -111,6 +152,15 @@ impl<G: Game> Runtime<G> {
                 suspended: false,
                 input: Buttons::default(),
                 pending: Vec::new(),
+                pending_physical: Vec::new(),
+                tick_physical: Vec::new(),
+                action_replay: None,
+                replay_read: 0,
+                tick_replay: Vec::new(),
+                action_recording: None,
+                ui_density: 0,
+                pending_ui: Vec::new(),
+                tick_ui: Vec::new(),
                 flow: Flow::Present,
                 presenting: true,
                 recorder: Recorder::default(),
@@ -118,6 +168,50 @@ impl<G: Game> Runtime<G> {
             render,
         )
     }
+    /// Opt in to timed host UI input and overlay resizing. Set Options::ui on
+    /// the native host too. Headless games receive the same logical sizes.
+    pub fn enable_ui(&mut self, density: u16) {
+        assert!((1..=8).contains(&density));
+        self.ui_density = density;
+    }
+    /// Supply ordered normalized changes before the first update.
+    /// An empty list enables replay mode with all actions initially neutral.
+    pub fn set_action_replay(
+        &mut self,
+        changes: Vec<TimedActionChange>,
+    ) -> Result<(), &'static str> {
+        if self.previous.is_some() {
+            return Err("action replay must be configured before the first update");
+        }
+        if changes.iter().any(|e| e.change.value < -FULL_SCALE)
+            || changes
+                .windows(2)
+                .any(|pair| pair[0].sample > pair[1].sample)
+        {
+            return Err("action replay changes must be normalized and sorted by sample");
+        }
+        self.action_replay = Some(changes);
+        Ok(())
+    }
+
+    /// Whether every queued normalized change has reached a game tick.
+    pub fn action_replay_complete(&self) -> bool {
+        self.action_replay
+            .as_ref()
+            .is_none_or(|changes| self.replay_read == changes.len())
+    }
+
+    /// Record mapped changes at tick boundaries, starting with the next tick.
+    /// Start from a fresh game state for a standalone replay.
+    pub fn start_action_recording(&mut self) {
+        self.action_recording = Some(Vec::new());
+    }
+
+    /// Stop recording and return the changes collected so far.
+    pub fn take_action_recording(&mut self) -> Vec<TimedActionChange> {
+        self.action_recording.take().unwrap_or_default()
+    }
+
     /// Enable rendering without allocating a canvas, e.g. a world-only game.
     pub fn set_rendering(&mut self, enabled: bool) {
         self.rendering = enabled;
@@ -151,6 +245,10 @@ impl<G: Game> Runtime<G> {
     }
 }
 impl<G: Game> Application for Runtime<G> {
+    fn physical_input(&self) -> bool {
+        self.game.physical_input()
+    }
+
     fn set_presenting(&mut self, present: bool) {
         self.presenting = present;
     }
@@ -169,7 +267,28 @@ impl<G: Game> Application for Runtime<G> {
         }
         let allocations = recording.then(Allocations::read);
         let simulation = Timer::start(recording);
+        let physical = self.game.physical_input() && self.action_replay.is_none();
         for event in events {
+            if physical && !self.suspended {
+                if let Some(input) = event.physical() {
+                    self.advance_to(event.time_ns.min(now));
+                    self.pending_physical
+                        .push((ns_to_samples(self.elapsed), input));
+                }
+                if let Some(motion) = event.physical_motion() {
+                    self.advance_to(event.time_ns.min(now));
+                    let sample = ns_to_samples(self.elapsed);
+                    self.pending_physical
+                        .extend(motion.map(|input| (sample, input)));
+                }
+            }
+            if self.ui_density != 0 && !self.suspended {
+                if let Some(ui) = event.ui() {
+                    self.advance_to(event.time_ns.min(now));
+                    self.pending_ui.push((ns_to_samples(self.elapsed), ui));
+                    continue;
+                }
+            }
             let Some(key) = event.action() else { continue };
             self.advance_to(event.time_ns.min(now));
             match key {
@@ -181,6 +300,16 @@ impl<G: Game> Application for Runtime<G> {
                     self.suspended = true;
                     self.input = Buttons::default();
                     self.pending.clear();
+                    self.pending_ui.clear();
+                    self.pending_physical.clear();
+                    if physical {
+                        self.pending_physical
+                            .push((ns_to_samples(self.elapsed), PhysicalInput::Reset));
+                    }
+                    if self.ui_density != 0 {
+                        self.pending_ui
+                            .push((ns_to_samples(self.elapsed), UiInput::Cancel));
+                    }
                     if !self.audio.set_paused(true) {
                         return Flow::Error;
                     }
@@ -191,15 +320,25 @@ impl<G: Game> Application for Runtime<G> {
                         return Flow::Error;
                     }
                 }
-                _ if !self.suspended => self.pending.push(GameEvent {
-                    action: key,
-                    down: event.pressed != 0,
-                    sample: ns_to_samples(self.elapsed),
-                }),
+                _ if !self.suspended => {
+                    let sample = ns_to_samples(self.elapsed);
+                    let down = event.pressed != 0;
+                    self.pending.push(GameEvent {
+                        action: key,
+                        down,
+                        sample,
+                    });
+                    if physical {
+                        self.pending_physical
+                            .push((sample, PhysicalInput::legacy(key as u32, down)));
+                    }
+                }
                 _ => {}
             }
         }
         self.advance_to(now);
+        let mut ui_read = 0;
+        let mut physical_read = 0;
         let mut read = 0;
         self.clock.advance(ns_to_samples(self.elapsed), |index| {
             if self.flow != Flow::Present {
@@ -213,15 +352,79 @@ impl<G: Game> Application for Runtime<G> {
                 self.input.push(e);
                 read += 1;
             }
+            self.tick_ui.clear();
+            while let Some(&(_, mut ui)) = self.pending_ui.get(ui_read).filter(|e| e.0 <= sample) {
+                ui_read += 1;
+                if let UiInput::Resize { width, height } = ui {
+                    // Keep the native overlay within the host's pixel budget.
+                    if u32::from(width) * u32::from(height) > 2560 * 1440
+                        || width > 16384
+                        || height > 16384
+                    {
+                        continue;
+                    }
+                    let density = self.ui_density;
+                    let width = (width / density).max(1);
+                    let height = (height / density).max(1);
+                    if let Some(canvas) = &mut self.canvas {
+                        if canvas.width() != u32::from(width * density)
+                            || canvas.height() != u32::from(height * density)
+                        {
+                            let Some(resized) =
+                                Canvas::scaled(width.into(), height.into(), density.into())
+                            else {
+                                self.flow = Flow::Error;
+                                return;
+                            };
+                            *canvas = resized;
+                        }
+                    }
+                    ui = UiInput::Resize { width, height };
+                }
+                self.tick_ui.push(ui);
+            }
+            self.tick_physical.clear();
+            while let Some(&(_, input)) = self
+                .pending_physical
+                .get(physical_read)
+                .filter(|e| e.0 <= sample)
+            {
+                physical_read += 1;
+                self.tick_physical.push(input);
+            }
+            self.tick_replay.clear();
+            if let Some(replay) = &self.action_replay {
+                while let Some(event) = replay.get(self.replay_read).filter(|e| e.sample <= sample)
+                {
+                    self.replay_read += 1;
+                    self.tick_replay.push(event.change);
+                }
+            }
             let tick = Tick {
+                physical: &self.tick_physical,
+                replayed_actions: self
+                    .action_replay
+                    .as_ref()
+                    .map(|_| self.tick_replay.as_slice()),
+                ui: &self.tick_ui,
                 index,
                 sample,
                 buttons: self.input,
                 events: &self.pending[first..read],
             };
             self.flow = self.game.tick(&mut self.world, tick, &mut self.audio);
+            if let Some(recording) = &mut self.action_recording {
+                recording.extend(
+                    self.game
+                        .action_changes()
+                        .iter()
+                        .map(|&change| TimedActionChange { sample, change }),
+                );
+            }
         });
         self.pending.drain(..read);
+        self.pending_ui.drain(..ui_read);
+        self.pending_physical.drain(..physical_read);
         if !self.presenting {
             self.recorder.add_substep(skipped.elapsed_ns());
             return self.flow;
@@ -231,6 +434,14 @@ impl<G: Game> Application for Runtime<G> {
         if self.flow == Flow::Present && self.rendering {
             let t = Timer::start(recording);
             self.game.prepare_render(&self.world, self.clock.alpha());
+            #[cfg(feature = "3d")]
+            {
+                self.configured_scene = self.world.aa.and_then(|mode| {
+                    let mut scene = *self.game.picture().world?.0;
+                    scene.set_anti_aliasing(mode);
+                    Some(scene)
+                });
+            }
             scene_ns = t.elapsed_ns();
             if let Some(c) = &mut self.canvas {
                 let t = Timer::start(recording);
@@ -250,6 +461,10 @@ impl<G: Game> Application for Runtime<G> {
                 ..Default::default()
             };
             let mut frame = self.game.picture();
+            #[cfg(feature = "3d")]
+            if let (Some(scene), Some((_, vertices))) = (&self.configured_scene, frame.world) {
+                frame.world = Some((scene, vertices));
+            }
             if let Some(canvas) = &self.canvas {
                 frame.overlay = Some(canvas.texture());
             }
@@ -268,11 +483,24 @@ impl<G: Game> Application for Runtime<G> {
         }
         self.flow
     }
+    fn cursor(&self) -> Cursor {
+        self.game.cursor()
+    }
+    fn pointer_captured(&self) -> bool {
+        self.game.pointer_captured()
+    }
+    fn render_resolution(&self) -> Option<(u32, u32)> {
+        self.game.render_resolution()
+    }
     fn picture(&self) -> Picture<'_> {
         if !self.rendering {
             return Picture::default();
         }
         let mut frame = self.game.picture();
+        #[cfg(feature = "3d")]
+        if let (Some(scene), Some((_, vertices))) = (&self.configured_scene, frame.world) {
+            frame.world = Some((scene, vertices));
+        }
         if let Some(c) = &self.canvas {
             frame.overlay = Some(c.texture());
         }
@@ -285,6 +513,89 @@ mod tests {
     use super::*;
     use crate::time::samples_to_ns;
     use audio::Profile;
+    #[test]
+    fn application_reads_the_current_game_render_resolution() {
+        struct Probe(Option<(u32, u32)>);
+        impl Game for Probe {
+            fn tick(&mut self, _: &mut World, _: Tick<'_>, _: &mut AudioControl) -> Flow {
+                self.0 = Some((3840, 2160));
+                Flow::Present
+            }
+
+            fn render_resolution(&self) -> Option<(u32, u32)> {
+                self.0
+            }
+        }
+
+        let (mut app, _) = Runtime::new(
+            Probe(None),
+            World::default(),
+            Mixer::new(Profile::Basic),
+            None,
+        );
+        assert_eq!(app.render_resolution(), None);
+        assert_eq!(app.update(0, &[]), Flow::Present);
+        assert_eq!(app.update(samples_to_ns(1600), &[]), Flow::Present);
+        assert_eq!(app.render_resolution(), Some((3840, 2160)));
+        assert!(app.picture().overlay.is_none());
+    }
+
+    #[test]
+    fn ui_input_follows_the_tick_clock_and_resizes_logical_space() {
+        #[derive(Default)]
+        struct Probe(Vec<UiInput>);
+        impl Game for Probe {
+            fn tick(&mut self, _: &mut World, t: Tick<'_>, _: &mut AudioControl) -> Flow {
+                self.0.extend_from_slice(t.ui);
+                Flow::Present
+            }
+        }
+        let (mut app, _) = Runtime::new(
+            Probe::default(),
+            World::default(),
+            Mixer::new(Profile::Basic),
+            Canvas::new(1, 1),
+        );
+        app.enable_ui(2);
+        app.update(0, &[]);
+        let event = |code, pressed| Input {
+            time_ns: 1,
+            code,
+            pressed,
+        };
+        app.update(
+            1,
+            &[
+                event(0x1000009, 960 | (720 << 16)),
+                event(0x1000301, 121 | (345 << 16)),
+                event(0x1000004, 1),
+                event(0x1000008, 1),
+            ],
+        );
+        assert!(app.game.0.is_empty());
+        app.update(samples_to_ns(1600), &[]);
+        assert_eq!(
+            app.game.0,
+            [
+                UiInput::Resize {
+                    width: 480,
+                    height: 360
+                },
+                UiInput::Pointer {
+                    id: 3,
+                    phase: crate::host::PointerPhase::Down,
+                    x: 121,
+                    y: 345
+                },
+                UiInput::Navigate(crate::host::Direction::Left),
+                UiInput::Activate
+            ]
+        );
+        assert_eq!(
+            app.picture().overlay.unwrap().bounds(),
+            crate::graphics::Rect::new(0, 0, 960, 720)
+        );
+    }
     #[derive(Default)]
     struct Counter(Vec<(u64, bool, bool, u64)>);
     impl Game for Counter {
@@ -358,6 +669,14 @@ mod tests {
             let p = rt.picture();
             assert_eq!(p.overlay.is_some(), overlay);
             assert!(p.world.unwrap().0.vertex_count > 0 && p.surface.is_some());
+            use scene::AntiAliasing::*;
+            for mode in [Msaa4x, Fxaa, Msaa2x, Off] {
+                rt.world.set_anti_aliasing(mode);
+                for _ in 0..2 {
+                    rt.update(0, &[]);
+                    assert_eq!(rt.picture().world.unwrap().0.anti_aliasing(), mode);
+                }
+            }
             rt.set_rendering(false);
             assert!(rt.picture().world.is_none() && rt.picture().overlay.is_none());
         }

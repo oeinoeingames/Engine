@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "kind": "gate",
+  "properties": {
+    "size": [
+      30,
+      32
+    ]
+  }
+}

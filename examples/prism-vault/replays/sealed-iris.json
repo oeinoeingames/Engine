@@ -1,0 +1,25 @@
+{"version":2,"seed":17,"ticks":362,
+ "events": [
+   {"sample":800,"action":12,"value":32767},
+   {"sample":1600,"action":12,"value":0},
+   {"sample":2400,"action":1,"value":32767},
+   {"sample":202400,"action":1,"value":0},
+   {"sample":203200,"action":3,"value":-32767},
+   {"sample":248800,"action":3,"value":-20684},
+   {"sample":249600,"action":3,"value":0},
+   {"sample":250400,"action":1,"value":32767},
+   {"sample":280000,"action":1,"value":1709},
+   {"sample":280800,"action":1,"value":0},
+   {"sample":281600,"action":3,"value":-32767},
+   {"sample":282400,"action":3,"value":-8966},
+   {"sample":283200,"action":3,"value":0},
+   {"sample":284000,"action":7,"value":32767},
+   {"sample":284800,"action":7,"value":0}
+ ],
+ "checks": [
+   {"tick":0,"expect":{"screen":"title"}},
+   {"tick":253,"expect":{"gate":"sealed","aligned":0,"screen":"playing","z":-6.3399},"tolerance":0.002},
+   {"tick":354,"expect":{"focused":2,"aligned":0}},
+   {"tick":356,"expect":{"notice":"wrong_order","aligned":0,"gate":"sealed","can_continue":false}}
+ ]
+}

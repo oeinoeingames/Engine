@@ -63,6 +63,8 @@ enum MacPass { MacPassShadow, MacPassWorld, MacPassOverlay, MacPassFinal, MacPas
 @property(nonatomic) id<MTLBuffer> vertices;
 @property(nonatomic) id<MTLTexture> overlay;
 @property(nonatomic) id<MTLTexture> depth;
+@property(nonatomic) id<MTLTexture> multisample;
+@property(nonatomic) id<MTLTexture> fxaaSource;
 @property(nonatomic) id<MTLTexture> shadow;
 @end
 @implementation MacRendererSlot
@@ -101,8 +103,10 @@ static double srgb_to_linear(double value) {
     id<MTLCommandQueue> _queue;
     id<MTLLibrary> _library;
     id<MTLRenderPipelineState> _overlayPipelines[2];
-    id<MTLRenderPipelineState> _worldPipelines[2];
-    id<MTLRenderPipelineState> _overlayWithDepthPipelines[2];
+    id<MTLRenderPipelineState> _presentPipelines[2];
+    id<MTLRenderPipelineState> _worldPipelines[6];
+    id<MTLRenderPipelineState> _fxaaPipelines[2];
+    id<MTLRenderPipelineState> _overlayWithDepthPipelines[6];
     id<MTLRenderPipelineState> _shadowPipeline;
     id<MTLDepthStencilState> _writeDepth;
     id<MTLDepthStencilState> _ignoreDepth;
@@ -145,9 +149,14 @@ static double srgb_to_linear(double value) {
 }
 
 - (id<MTLRenderPipelineState>)pipeline:(NSString *)vertex fragment:(NSString *)fragment
-                                 color:(MTLPixelFormat)color depth:(BOOL)depth blend:(BOOL)blend {
+                                 color:(MTLPixelFormat)color depth:(BOOL)depth blend:(BOOL)blend samples:(NSUInteger)samples {
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
     descriptor.label = vertex;
+    descriptor.rasterSampleCount = samples;
+    if (samples > 1 && !blend) {
+        descriptor.alphaToCoverageEnabled = YES;
+        descriptor.colorAttachments[0].writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
+    }
     descriptor.vertexFunction = [_library newFunctionWithName:vertex];
     if (fragment) descriptor.fragmentFunction = [_library newFunctionWithName:fragment];
     if (depth) descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
@@ -168,22 +177,24 @@ static double srgb_to_linear(double value) {
 }
 
 - (BOOL)prepareOutput:(NSUInteger)formatIndex world:(BOOL)world {
-    MTLPixelFormat format = formatIndex ? MacHDRFormat : MacColorFormat;
-    if (!_overlayPipelines[formatIndex]) {
-        _overlayPipelines[formatIndex] = [self pipeline:@"overlay_vertex" fragment:@"overlay_fragment"
-                                                     color:format depth:NO blend:YES];
+    NSUInteger samples = 1u << (formatIndex / 2);
+    NSUInteger output = formatIndex & 1;
+    MTLPixelFormat format = output ? MacHDRFormat : MacColorFormat;
+    if (!_overlayPipelines[output]) {
+        _overlayPipelines[output] = [self pipeline:@"overlay_vertex" fragment:@"overlay_fragment"
+                                                     color:format depth:NO blend:YES samples:1];
     }
-    if (!_overlayPipelines[formatIndex] || !world) return _overlayPipelines[formatIndex] != nil;
+    if (!_overlayPipelines[output] || !world) return _overlayPipelines[output] != nil;
 
     if (!_worldPipelines[formatIndex]) {
         _worldPipelines[formatIndex] = [self pipeline:@"world_vertex" fragment:@"world_fragment"
-                                                   color:format depth:YES blend:NO];
+                                                   color:format depth:YES blend:NO samples:samples];
         _overlayWithDepthPipelines[formatIndex] = [self pipeline:@"overlay_vertex" fragment:@"overlay_fragment"
-                                                              color:format depth:YES blend:YES];
+                                                              color:format depth:YES blend:YES samples:samples];
     }
     if (!_shadowPipeline) {
         _shadowPipeline = [self pipeline:@"shadow_vertex" fragment:@"shadow_fragment"
-                                  color:MTLPixelFormatInvalid depth:YES blend:NO];
+                                  color:MTLPixelFormatInvalid depth:YES blend:NO samples:1];
         MTLDepthStencilDescriptor *depth = [MTLDepthStencilDescriptor new];
         depth.depthCompareFunction = MTLCompareFunctionLessEqual;
         depth.depthWriteEnabled = YES;
@@ -255,9 +266,13 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
 }
 
 - (id<MTLTexture>)uploadTexture:(const void *)bytes width:(NSUInteger)width height:(NSUInteger)height
-                         format:(MTLPixelFormat)format name:(NSString *)label count:(uint64_t *)uploaded {
-    id<MTLTexture> texture = make_texture(_device, width, height, format, [self uploadStorage],
-                                          MTLTextureUsageShaderRead, label);
+                         format:(MTLPixelFormat)format name:(NSString *)label mipmapped:(BOOL)mip count:(uint64_t *)uploaded {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+        width:width height:height mipmapped:mip];
+    desc.storageMode = [self uploadStorage];
+    desc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> texture = [_device newTextureWithDescriptor:desc];
+    texture.label = label;
     if (texture) {
         size_t row = width * (format == MTLPixelFormatRGBA16Float ? 8 : 4);
         [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
@@ -285,11 +300,11 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         const uint8_t flat[4] = {128, 128, 255, 255};
         const uint16_t black[4] = {0};
         _white = [self uploadTexture:white width:1 height:1 format:MTLPixelFormatRGBA8Unorm_sRGB
-                                 name:@"Default color and aux" count:uploaded];
+                                 name:@"Default color and aux" mipmapped:NO count:uploaded];
         _flatNormal = [self uploadTexture:flat width:1 height:1 format:MTLPixelFormatRGBA8Unorm
-                                       name:@"Default normal" count:uploaded];
+                                       name:@"Default normal" mipmapped:NO count:uploaded];
         _blackEnvironment = [self uploadTexture:black width:1 height:1 format:MTLPixelFormatRGBA16Float
-                                              name:@"Default environment" count:uploaded];
+                                              name:@"Default environment" mipmapped:NO count:uploaded];
         if (!_white || !_flatNormal || !_blackEnvironment) return NO;
     }
     uint64_t key = frame->surface_key;
@@ -300,19 +315,29 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     }
     NSUInteger w = frame->surface_width, h = frame->surface_height;
     if (!w || !h || w > 2048 || h > 2048 || !frame->surface_color || !frame->surface_normal) return NO;
-    if (_surfaceKey == key && texture_matches(_surfaceColor, w, h) &&
+    BOOL mip = (frame->scene.reserved == ENGINE_AA_MSAA_4X || frame->scene.reserved == ENGINE_AA_MSAA_2X) && frame->surface_aux && MIN(w,h)>1;
+    if ((_surfaceColor.mipmapLevelCount > 1) == mip && _surfaceKey == key && texture_matches(_surfaceColor, w, h) &&
         (_surfaceAux != nil) == (frame->surface_aux != NULL)) return YES;
 
     // Submitted command buffers retain their immutable texture revision.
     _surfaceColor = [self uploadTexture:frame->surface_color width:w height:h
-                                 format:MTLPixelFormatRGBA8Unorm_sRGB name:@"Base color and roughness"
+                                 format:MTLPixelFormatRGBA8Unorm_sRGB name:@"Base color and roughness" mipmapped:mip
                                   count:uploaded];
     _surfaceNormal = [self uploadTexture:frame->surface_normal width:w height:h
-                                  format:MTLPixelFormatRGBA8Unorm name:@"Normals and metallic" count:uploaded];
+                                  format:MTLPixelFormatRGBA8Unorm name:@"Normals and metallic" mipmapped:NO count:uploaded];
     _surfaceAux = frame->surface_aux
         ? [self uploadTexture:frame->surface_aux width:w height:h format:MTLPixelFormatRGBA8Unorm_sRGB
-                         name:@"Emission and opacity" count:uploaded]
+                         name:@"Emission and opacity" mipmapped:mip count:uploaded]
         : nil;
+    if (_surfaceAux.mipmapLevelCount > 1 && _surfaceColor) {
+        id<MTLCommandBuffer> build = [_queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [build blitCommandEncoder];
+        if (!blit) return NO;
+        [blit generateMipmapsForTexture:_surfaceColor];
+        [blit generateMipmapsForTexture:_surfaceAux];
+        [blit endEncoding];
+        [build commit];
+    }
     _surfaceKey = key;
     return _surfaceColor && _surfaceNormal && (!frame->surface_aux || _surfaceAux);
 }
@@ -332,7 +357,7 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     if (frame->env_key && _environmentKey == frame->env_key &&
         texture_matches(_environmentAtlas, w, 2 * h)) return YES;
     _environmentAtlas = [self uploadTexture:frame->environment width:w height:2 * h
-                                     format:MTLPixelFormatRGBA16Float name:@"Prefiltered environment atlas"
+                                     format:MTLPixelFormatRGBA16Float name:@"Prefiltered environment atlas" mipmapped:NO
                                       count:uploaded];
     _environmentKey = frame->env_key;
     return _environmentAtlas != nil;
@@ -352,11 +377,6 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     }
     memcpy(slot.vertices.contents, scene->vertices, bytes);
     *uploaded += bytes;
-    if (!texture_matches(slot.depth, width, height)) {
-        slot.depth = make_texture(_device, width, height, MTLPixelFormatDepth32Float,
-                                  MTLStorageModePrivate, MTLTextureUsageRenderTarget, @"World depth");
-        if (!slot.depth) return NO;
-    }
     uint32_t size = scene->shadow_size;
     if (size && !texture_matches(slot.shadow, size, size)) {
         slot.shadow = make_texture(_device, size, size, MTLPixelFormatDepth32Float,
@@ -393,6 +413,14 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
               frame:(const EngineFrame *)frame lighting:(const Lighting *)light
              target:(id<MTLTexture>)target formatIndex:(NSUInteger)formatIndex
                world:(BOOL)world overlay:(BOOL)overlay loadColor:(BOOL)loadColor {
+    // Filter the resolved world before drawing the HUD. In split mode the
+    // overlay arrives in its own loadColor pass and must not filter twice.
+    BOOL filter = world && slot.fxaaSource && target != slot.fxaaSource;
+    if (filter) {
+        if (![self encodeColor:command slot:slot frame:frame lighting:light target:slot.fxaaSource
+            formatIndex:formatIndex world:YES overlay:NO loadColor:NO]) return NO;
+        world = NO;
+    }
     const float *clear = frame->scene.clear_rgb;
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
@@ -402,6 +430,11 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
                                                            srgb_to_linear(clear[1]),
                                                            srgb_to_linear(clear[2]), 1);
     if (world) {
+        if (slot.multisample) {
+            pass.colorAttachments[0].texture = slot.multisample;
+            pass.colorAttachments[0].resolveTexture = target;
+            pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+        }
         pass.depthAttachment.texture = slot.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.storeAction = MTLStoreActionDontCare;
@@ -416,6 +449,8 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         [encoder setVertexBuffer:slot.vertices offset:0 atIndex:0];
         [encoder setVertexBytes:light length:sizeof(*light) atIndex:1];
         [encoder setFragmentBytes:light length:sizeof(*light) atIndex:1];
+        uint32_t coverage = slot.multisample != nil;
+        [encoder setFragmentBytes:&coverage length:sizeof(coverage) atIndex:2];
         [encoder setFragmentTexture:frame->scene.shadow_size ? slot.shadow : _noShadow atIndex:0];
         [encoder setFragmentTexture:_surfaceColor ?: _white atIndex:1];
         [encoder setFragmentTexture:_surfaceNormal ?: _flatNormal atIndex:2];
@@ -424,6 +459,11 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
                     vertexCount:frame->scene.vertex_count];
         if (overlay) [encoder setDepthStencilState:_ignoreDepth];
+    }
+    if (filter) {
+        [encoder setRenderPipelineState:_fxaaPipelines[formatIndex]];
+        [encoder setFragmentTexture:slot.fxaaSource atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
     if (overlay) {
         id<MTLRenderPipelineState> pipeline = world ? _overlayWithDepthPipelines[formatIndex]
@@ -442,6 +482,33 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     return command;
 }
 
+- (BOOL)encodeScaledColor:(id<MTLCommandBuffer>)command source:(id<MTLTexture>)source
+               destination:(id<MTLTexture>)destination formatIndex:(NSUInteger)formatIndex {
+    if (!_presentPipelines[formatIndex]) {
+        _presentPipelines[formatIndex] = [self pipeline:@"overlay_vertex" fragment:@"present_fragment"
+                                                 color:destination.pixelFormat depth:NO blend:NO samples:1];
+    }
+    if (!_presentPipelines[formatIndex]) return NO;
+    EngineRenderViewport viewport = engine_host_render_viewport(
+        (uint32_t)destination.width, (uint32_t)destination.height,
+        (uint32_t)source.width, (uint32_t)source.height);
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = destination;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) return NO;
+    encoder.label = @"Scale internal frame";
+    [encoder setRenderPipelineState:_presentPipelines[formatIndex]];
+    [encoder setViewport:(MTLViewport){viewport.x, viewport.y, viewport.width, viewport.height, 0, 1}];
+    [encoder setScissorRect:(MTLScissorRect){viewport.x, viewport.y, viewport.width, viewport.height}];
+    [encoder setFragmentTexture:source atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+    return YES;
+}
+
 - (BOOL)submitFrame:(const EngineFrame *)frame drawable:(id<CAMetalDrawable>)drawable
               width:(NSUInteger)width height:(NSUInteger)height keepCapture:(BOOL)keepCapture
          outputMode:(uint32_t)outputMode headroom:(float)headroom
@@ -458,7 +525,12 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         return NO;
     }
     NSUInteger formatIndex = outputMode != ENGINE_OUTPUT_SDR;
-    if (![self prepareOutput:formatIndex world:world]) return NO;
+    float aa = world && !options->debug_view ? scene->reserved : ENGINE_AA_OFF;
+    NSUInteger requested = aa == ENGINE_AA_MSAA_4X ? 4 : aa == ENGINE_AA_MSAA_2X ? 2 : 1;
+    BOOL msaa = requested > 1 && [_device supportsTextureSampleCount:requested];
+    BOOL fxaa = aa == ENGINE_AA_FXAA || (requested > 1 && !msaa);
+    NSUInteger pipelineIndex = formatIndex + (msaa ? requested : 0);
+    if (![self prepareOutput:pipelineIndex world:world]) return NO;
     EngineSample *sample = mac_sample(options, index);
     uint64_t uploadStart = sample ? mac_now_ns(_clock) : 0;
     uint64_t uploaded = 0;
@@ -478,21 +550,55 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     }
 
     MTLPixelFormat format = formatIndex ? MacHDRFormat : MacColorFormat;
+    // Transient attachments live in tile memory on Apple GPUs.
+    if (!msaa) slot.multisample = nil;
+    if (!fxaa) slot.fxaaSource = nil;
+    else {
+        if (!_fxaaPipelines[formatIndex]) {
+            _fxaaPipelines[formatIndex] = [self pipeline:@"overlay_vertex" fragment:@"fxaa_fragment"
+                color:format depth:NO blend:NO samples:1];
+        }
+        if (!texture_matches(slot.fxaaSource,width,height) || slot.fxaaSource.pixelFormat != format) {
+            slot.fxaaSource = make_texture(_device,width,height,format,MTLStorageModePrivate,
+                MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,@"FXAA world color");
+        }
+        if (!slot.fxaaSource || !_fxaaPipelines[formatIndex]) return NO;
+    }
+    NSUInteger samples = msaa ? requested : 1;
+    if (world && (!texture_matches(slot.depth, width, height) || slot.depth.sampleCount != samples ||
+                  (msaa && slot.multisample.pixelFormat != format))) {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+            MTLPixelFormatDepth32Float width:width height:height mipmapped:NO];
+        desc.storageMode = [_device supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeMemoryless : MTLStorageModePrivate;
+        desc.usage = MTLTextureUsageRenderTarget;
+        if (msaa) desc.textureType = MTLTextureType2DMultisample;
+        desc.sampleCount = samples;
+        slot.depth = [_device newTextureWithDescriptor:desc];
+        if (!slot.depth) return NO;
+        if (msaa) {
+            desc.pixelFormat = format;
+            slot.multisample = [_device newTextureWithDescriptor:desc];
+            if (!slot.multisample) return NO;
+        }
+    }
     id<MTLTexture> target = drawable.texture;
-    if (keepCapture || !target) {
+    BOOL scaled = target && !texture_matches(target, width, height);
+    if (keepCapture || !target || scaled) {
         if (!texture_matches(_capture, width, height) || _capture.pixelFormat != format) {
             _capture = make_texture(_device, width, height, format, MTLStorageModePrivate,
-                                    MTLTextureUsageRenderTarget, @"Offscreen color");
+                                    MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, @"Internal color");
             if (!_capture) return NO;
         }
         target = _capture;
+    } else {
+        _capture = nil;
     }
     uint64_t encodeStart = sample ? mac_now_ns(_clock) : 0;
     if (sample) {
         sample->upload_ns = encodeStart - uploadStart;
         sample->upload_bytes = uploaded;
         sample->vertices = scene->vertex_count;
-        sample->draws = world + shadow + overlay;
+        sample->draws = world + shadow + overlay + fxaa + scaled;
         sample->render_width = width;
         sample->render_height = height;
     }
@@ -507,7 +613,7 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         if (!command ||
             (shadow && ![self encodeShadow:command slot:slot lighting:&light vertexCount:scene->vertex_count]) ||
             ![self encodeColor:command slot:slot frame:frame lighting:&light target:target
-                      formatIndex:formatIndex world:world overlay:overlay loadColor:NO]) return NO;
+                      formatIndex:pipelineIndex world:world overlay:overlay loadColor:NO]) return NO;
     } else {
         if (shadow) {
             id<MTLCommandBuffer> command = commands[MacPassShadow] = [self commandNamed:@"Engine shadow"];
@@ -518,7 +624,7 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
             id<MTLCommandBuffer> command = commands[MacPassWorld] = [self commandNamed:@"Engine world"];
             if (!command ||
                 ![self encodeColor:command slot:slot frame:frame lighting:&light target:target
-                        formatIndex:formatIndex world:YES overlay:NO loadColor:NO]) return NO;
+                        formatIndex:pipelineIndex world:YES overlay:NO loadColor:NO]) return NO;
         }
         if (overlay || !world) {
             NSUInteger pass = overlay ? MacPassOverlay : MacPassFinal;
@@ -529,11 +635,16 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         }
     }
     if (drawable && target != drawable.texture) {
-        if (!commands[MacPassFinal]) commands[MacPassFinal] = [self commandNamed:@"Engine capture presentation"];
-        id<MTLBlitCommandEncoder> blit = [commands[MacPassFinal] blitCommandEncoder];
-        if (!blit) return NO;
-        [blit copyFromTexture:target toTexture:drawable.texture];
-        [blit endEncoding];
+        if (!commands[MacPassFinal]) commands[MacPassFinal] = [self commandNamed:@"Engine presentation"];
+        if (scaled) {
+            if (![self encodeScaledColor:commands[MacPassFinal] source:target
+                              destination:drawable.texture formatIndex:formatIndex]) return NO;
+        } else {
+            id<MTLBlitCommandEncoder> blit = [commands[MacPassFinal] blitCommandEncoder];
+            if (!blit) return NO;
+            [blit copyFromTexture:target toTexture:drawable.texture];
+            [blit endEncoding];
+        }
     }
 
     id<MTLCommandBuffer> last = nil;

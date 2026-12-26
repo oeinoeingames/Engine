@@ -1,9 +1,10 @@
 //! Shared game-facing SDK. Time and input originate at the host boundary.
-#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(not(any(feature = "std", all(windows, feature = "host"))), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 extern crate alloc;
 
 pub use audio;
+pub mod actions;
 pub mod animation;
 #[cfg(feature = "3d")]
 pub use scene;
@@ -12,11 +13,14 @@ pub mod diagnostics;
 pub mod graphics;
 pub mod host;
 pub mod jobs;
+pub mod level;
 pub mod memory;
+pub mod menus;
 #[cfg(feature = "3d")]
 pub mod model_asset;
 #[cfg(any(feature = "std", target_os = "none"))]
 pub mod net;
+pub mod progress;
 pub mod runtime;
 #[cfg(feature = "3d")]
 pub mod spatial;
@@ -24,6 +28,11 @@ pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod time;
+pub mod ui;
+#[cfg(all(windows, feature = "host"))]
+mod windows_gpu;
+#[cfg(all(windows, feature = "host", feature = "3d"))]
+mod windows_world;
 pub mod world;
 
 // Keep the public guide snippets in the same compile checks as the SDK.

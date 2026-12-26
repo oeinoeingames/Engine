@@ -5,21 +5,12 @@
   "additionalProperties": false,
   "required": ["version", "seed", "ticks"],
   "properties": {
-    "version": {"const": 1},
+    "version": {"enum": [1, 2]},
     "seed": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
     "ticks": {"type": "integer", "minimum": 1, "maximum": 5184000},
     "events": {
       "type": "array",
-      "description": "Nondecreasing 48 kHz sample indices up to ticks × 800.",
-      "items": {
-        "type": "object", "additionalProperties": false,
-        "required": ["sample", "action"],
-        "properties": {
-          "sample": {"type": "integer", "minimum": 0},
-          "action": {"enum": ["lane0","lane1","lane2","lane3","confirm","back","pause","toggle_stage","quit","suspend","resume","toggle_wall"]},
-          "down": {"type": "boolean", "default": true}
-        }
-      }
+      "description": "Nondecreasing 48 kHz sample indices up to ticks × 800. Equal-sample changes retain their order."
     },
     "checks": {
       "type": "array",
@@ -31,6 +22,32 @@
           "expect": {"type":"object", "minProperties":1},
           "tolerance": {"type": "number", "minimum": 0, "default": 0}
         }
+      }
+    }
+  },
+  "if": {"properties": {"version": {"const": 1}}},
+  "then": {"properties": {"events": {"items": {"$ref": "#/$defs/legacyEvent"}}}},
+  "else": {"properties": {"events": {"items": {"$ref": "#/$defs/mappedEvent"}}}},
+  "$defs": {
+    "legacyEvent": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sample", "action"],
+      "properties": {
+        "sample": {"type": "integer", "minimum": 0},
+        "action": {"enum": ["lane0","lane1","lane2","lane3","confirm","back","pause","toggle_stage","quit","suspend","resume","toggle_wall",
+          "digit0","digit1","digit2","digit3","digit4","digit5","digit6","digit7","digit8","digit9","control","move_up","move_left","move_down","move_right","turn_left","turn_right"]},
+        "down": {"type": "boolean", "default": true}
+      }
+    },
+    "mappedEvent": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sample", "action", "value"],
+      "properties": {
+        "sample": {"type": "integer", "minimum": 0},
+        "action": {"type": "integer", "minimum": 0, "maximum": 4294967295,
+          "description": "Stable game-defined ActionId."},
+        "value": {"type": "integer", "minimum": -32767, "maximum": 32767,
+          "description": "Signed normalized action value. A digital press is 32767 and a release is 0."}
       }
     }
   }

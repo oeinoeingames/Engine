@@ -1,6 +1,7 @@
 //! Desktop replay driver shared by Rust SDK games. Only the game's input and
 //! clock are driven. State inspection is read-only and runs on assertion ticks.
 use crate::{
+    actions::{ActionChange, ActionId, TimedActionChange},
     audio::AudioRenderer,
     host::{Action, Application, Flow, Input, Picture},
     runtime::{Game, Runtime},
@@ -22,6 +23,53 @@ pub struct Event {
     #[serde(default = "pressed")]
     pub down: bool,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappedEvent {
+    pub sample: u64,
+    pub action: u32,
+    pub value: i16,
+}
+
+impl From<TimedActionChange> for MappedEvent {
+    fn from(event: TimedActionChange) -> Self {
+        Self {
+            sample: event.sample,
+            action: event.change.action.0,
+            value: event.change.value,
+        }
+    }
+}
+
+impl From<&MappedEvent> for TimedActionChange {
+    fn from(event: &MappedEvent) -> Self {
+        Self {
+            sample: event.sample,
+            change: ActionChange {
+                action: ActionId(event.action),
+                value: event.value,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TraceEvent {
+    Legacy(Event),
+    Mapped(MappedEvent),
+}
+
+impl TraceEvent {
+    pub fn sample(&self) -> u64 {
+        match self {
+            Self::Legacy(event) => event.sample,
+            Self::Mapped(event) => event.sample,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
@@ -39,23 +87,31 @@ pub struct Trace {
     pub seed: u64,
     pub ticks: u32,
     #[serde(default)]
-    pub events: Vec<Event>,
+    pub events: Vec<TraceEvent>,
     #[serde(default)]
     pub checks: Vec<Check>,
 }
 impl Trace {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.version != 1 || !(1..=60 * 60 * 60 * 24).contains(&self.ticks) {
-            return Err("expected version 1 and a duration of 1 tick to 24 hours");
+        if !matches!(self.version, 1 | 2) || !(1..=60 * 60 * 60 * 24).contains(&self.ticks) {
+            return Err("expected version 1 or 2 and a duration of 1 tick to 24 hours");
         }
         let end = u64::from(self.ticks) * SAMPLES_PER_TICK;
-        if self.events.iter().any(|e| e.sample > end)
+        if self.events.iter().any(|e| e.sample() > end)
             || self
                 .events
                 .windows(2)
-                .any(|pair| pair[0].sample > pair[1].sample)
+                .any(|pair| pair[0].sample() > pair[1].sample())
         {
             return Err("events must be sorted and within the replay");
+        }
+        for event in &self.events {
+            match (self.version, event) {
+                (1, TraceEvent::Legacy(_)) => (),
+                (2, TraceEvent::Mapped(event)) if event.value != i16::MIN => (),
+                (2, TraceEvent::Mapped(_)) => return Err("mapped input value must be in -32767..=32767"),
+                _ => return Err("expected legacy button events in version 1 and mapped action events in version 2"),
+            }
         }
         if self.checks.iter().any(|c| {
             c.tick > self.ticks.into()
@@ -70,6 +126,39 @@ impl Trace {
         }
         Ok(())
     }
+
+    /// Build a mapped action trace from the events captured by a live runtime.
+    pub fn from_recording(
+        seed: u64,
+        ticks: u32,
+        events: Vec<TimedActionChange>,
+        checks: Vec<Check>,
+    ) -> Result<Self, &'static str> {
+        let trace = Self {
+            version: 2,
+            seed,
+            ticks,
+            events: events
+                .into_iter()
+                .map(|event| TraceEvent::Mapped(event.into()))
+                .collect(),
+            checks,
+        };
+        trace.validate()?;
+        Ok(trace)
+    }
+}
+
+/// Finish a live mapped-action recording and write it as an SDK trace.
+pub fn write_action_recording<G: Game>(
+    path: &std::path::Path,
+    seed: u64,
+    app: &mut Runtime<G>,
+) -> Result<(), String> {
+    let ticks = u32::try_from(app.tick_count()).map_err(|error| error.to_string())?;
+    let trace = Trace::from_recording(seed, ticks, app.take_action_recording(), Vec::new())?;
+    let bytes = serde_json::to_vec_pretty(&trace).map_err(|error| error.to_string())?;
+    crate::storage::replace_file(path, &bytes).map_err(|error| error.to_string())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -218,6 +307,18 @@ fn play_to<G: Game>(
     }
     let (mut app, mut audio) = create(trace.seed, !request.offscreen && limit == 0);
     app.enable_profile(limit, tools.snapshot)?;
+    if trace.version == 2 {
+        app.set_action_replay(
+            trace
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    TraceEvent::Mapped(event) => Some(event.into()),
+                    TraceEvent::Legacy(_) => None,
+                })
+                .collect(),
+        )?;
+    }
     let mut samples = Vec::<FrameSample>::with_capacity(limit);
     let mut driver = Driver {
         app,
@@ -226,7 +327,12 @@ fn play_to<G: Game>(
         events: trace
             .events
             .iter()
-            .map(|e| Input::new(samples_to_ns(e.sample), e.action, e.down))
+            .filter_map(|event| match event {
+                TraceEvent::Legacy(e) => {
+                    Some(Input::new(samples_to_ns(e.sample), e.action, e.down))
+                }
+                TraceEvent::Mapped(_) => None,
+            })
             .collect(),
         next_event: 0,
         next_check: 0,
@@ -234,9 +340,14 @@ fn play_to<G: Game>(
         failure: None,
     };
     let metrics = if request.offscreen {
-        #[cfg(all(target_os = "macos", feature = "host"))]
+        #[cfg(all(any(target_os = "macos", windows), feature = "host"))]
         {
             use crate::host::{run_profiled, Options};
+            let backend = if cfg!(windows) {
+                "windows-software"
+            } else {
+                "metal-offscreen"
+            };
             samples.resize(limit, FrameSample::default());
             let path_c = |s: Option<&str>| {
                 s.map(std::ffi::CString::new)
@@ -270,16 +381,16 @@ fn play_to<G: Game>(
                 &mut samples,
             );
             if driver.failure.is_some() {
-                json!({"backend":"metal-offscreen"})
+                json!({"backend":backend})
             } else {
                 let s = stats.map_err(|code| format!("offscreen host error {code}"))?;
                 samples.truncate(s.profile_count as usize);
-                json!({"backend":"metal-offscreen","frames":s.frames,"output_mode":s.output_mode,"headroom":s.headroom,"peak_linear":s.peak_linear,"audio_frames":s.audio_frames,
+                json!({"backend":backend,"frames":s.frames,"output_mode":s.output_mode,"headroom":s.headroom,"peak_linear":s.peak_linear,"audio_frames":s.audio_frames,
                     "gpu_p95_ns":s.gpu_p95_ns,"cpu_p95_ns":s.cpu_p95_ns,"peak_bytes":s.peak_bytes})
             }
         }
-        #[cfg(not(all(target_os = "macos", feature = "host")))]
-        return Err("offscreen tests require the macOS host feature".into());
+        #[cfg(not(all(any(target_os = "macos", windows), feature = "host")))]
+        return Err("offscreen tests require a Windows or macOS host".into());
     } else {
         let mut pcm = [0f32; SAMPLES_PER_TICK as usize * 2];
         let mut peak = 0f32;
@@ -346,7 +457,8 @@ fn play_to<G: Game>(
     };
     let complete = driver.tick == u64::from(trace.ticks)
         && driver.next_check == trace.checks.len()
-        && driver.next_event == trace.events.len()
+        && driver.next_event == driver.events.len()
+        && driver.app.action_replay_complete()
         && driver.failure.is_none();
     let state = (driver.inspect)(&driver.app);
     let underruns = driver.app.audio.underrun_frames();
@@ -436,7 +548,9 @@ pub fn command<G: Game>(
 mod tests {
     use super::*;
     use crate::{
+        actions::{ActionMapper, AxisDirection, Binding, BindingSource, ContextId, Control},
         audio::{AudioControl, Mixer, Profile},
+        host::{GamepadAxis, Key},
         runtime::Tick,
         world::World,
     };
@@ -505,6 +619,161 @@ mod tests {
                 .unwrap()
                 .validate()
                 .is_err());
+        }
+    }
+
+    const MENU: ContextId = ContextId(1);
+    const PLAY: ContextId = ContextId(2);
+    const START: ActionId = ActionId(10);
+    const MOVE: ActionId = ActionId(11);
+    const LOOK: ActionId = ActionId(12);
+
+    struct MappedProbe {
+        mapper: ActionMapper,
+        position: i32,
+        angle: i32,
+        taps: u32,
+    }
+
+    impl Game for MappedProbe {
+        fn physical_input(&self) -> bool {
+            true
+        }
+
+        fn tick(&mut self, _: &mut World, t: Tick<'_>, _: &mut AudioControl) -> Flow {
+            self.mapper.update_tick(t.physical, t.replayed_actions);
+            if self.mapper.pressed(START) && self.mapper.released(START) {
+                self.taps += 1;
+                self.mapper.set_context(Some(PLAY));
+            }
+            self.position += i32::from(self.mapper.value(MOVE));
+            self.angle += i32::from(self.mapper.value(LOOK));
+            Flow::Present
+        }
+
+        fn action_changes(&self) -> &[ActionChange] {
+            self.mapper.changes()
+        }
+    }
+
+    fn mapped_probe() -> (Runtime<MappedProbe>, AudioRenderer) {
+        let mut mapper = ActionMapper::new([
+            Binding {
+                context: MENU,
+                action: START,
+                slot: 0,
+                source: BindingSource::button(Control::Keyboard(Key::Enter as u16)),
+            },
+            Binding {
+                context: PLAY,
+                action: MOVE,
+                slot: 0,
+                source: BindingSource::axis(
+                    Control::GamepadAxis(GamepadAxis::LeftX as u8),
+                    AxisDirection::Full,
+                    0,
+                ),
+            },
+            Binding {
+                context: PLAY,
+                action: LOOK,
+                slot: 0,
+                source: BindingSource::button(Control::MouseMotion(0)),
+            },
+        ]);
+        mapper.set_context(Some(MENU));
+        Runtime::new(
+            MappedProbe {
+                mapper,
+                position: 0,
+                angle: 0,
+                taps: 0,
+            },
+            World::default(),
+            Mixer::new(Profile::Basic),
+            None,
+        )
+    }
+
+    fn mapped_state(app: &Runtime<MappedProbe>) -> Value {
+        json!({"position": app.game.position, "angle": app.game.angle, "taps": app.game.taps,
+            "playing": app.game.mapper.context() == Some(PLAY)})
+    }
+
+    #[test]
+    fn records_and_replays_context_tap_analog_axis_and_mouse_delta() {
+        let (mut live, _) = mapped_probe();
+        live.start_action_recording();
+        live.update(0, &[]);
+        let input = |sample, code, pressed| Input {
+            time_ns: samples_to_ns(sample),
+            code,
+            pressed,
+        };
+        let enter = 0x0200_0000 | Key::Enter as u32;
+        let left_x = 0x0203_0200 | GamepadAxis::LeftX as u32;
+        let look = 0x0100_000a;
+        let states = [
+            (1, vec![input(250, enter, 1), input(300, enter, 0)]),
+            (
+                2,
+                vec![
+                    input(900, left_x, (-12345i16) as u16 as u32),
+                    input(1000, look, 42),
+                ],
+            ),
+            (3, vec![]),
+            (4, vec![input(2500, left_x, 0)]),
+        ]
+        .into_iter()
+        .map(|(tick, events)| {
+            assert_eq!(
+                live.update(samples_to_ns(tick * SAMPLES_PER_TICK), &events),
+                Flow::Present
+            );
+            Check {
+                tick,
+                expect: serde_json::from_value(mapped_state(&live)).unwrap(),
+                tolerance: 0.,
+            }
+        })
+        .collect();
+        let events = live.take_action_recording();
+        let expected = json!({"position": -24690, "angle": 42, "taps": 1, "playing": true});
+        assert_eq!(mapped_state(&live), expected);
+        let trace = Trace::from_recording(123, 4, events, states).unwrap();
+        let wire = serde_json::to_value(trace).unwrap();
+        assert_eq!(
+            wire["events"][0],
+            json!({"sample":800,"action":10,"value":32767})
+        );
+        assert_eq!(
+            wire["events"][1],
+            json!({"sample":800,"action":10,"value":0})
+        );
+        assert!(wire["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| *event == json!({"sample":2400,"action":12,"value":0})));
+        let request = serde_json::from_value(json!({"trace":wire})).unwrap();
+        let result = play(request, |_, _| mapped_probe(), mapped_state).unwrap();
+        assert_eq!(result["passed"], true, "{result}");
+        assert_eq!(result["state"], expected);
+    }
+
+    #[test]
+    fn rejects_wrong_replay_event_version_and_invalid_mapped_values() {
+        for (version, event) in [
+            (1, json!({"sample":400,"action":1,"value":123})),
+            (2, json!({"sample":400,"action":"lane2"})),
+            (2, json!({"sample":400,"action":1,"value":-32768})),
+            (2, json!({"sample":400,"action":1,"value":123,"down":true})),
+        ] {
+            let trace = serde_json::from_value::<Trace>(
+                json!({"version":version,"seed":1,"ticks":1,"events":[event]}),
+            );
+            assert!(trace.map_or(true, |trace| trace.validate().is_err()));
         }
     }
 }

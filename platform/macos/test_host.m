@@ -20,6 +20,8 @@ typedef struct TestRun {
     BOOL shadow;
     BOOL stop;
     BOOL badFrame;
+    BOOL msaa;
+    BOOL fxaa;
     enum MaterialTest material;
     const uint16_t *environment;
     float envYaw;
@@ -81,6 +83,7 @@ static int32_t update(void *user, uint64_t now, const EngineEvent *events,
     EngineScene *scene = &frame->scene;
     scene->vertices = test->vertices;
     scene->vertex_count = 12;
+    scene->reserved = test->msaa ? ENGINE_AA_MSAA_4X : test->fxaa ? ENGINE_AA_FXAA : ENGINE_AA_OFF;
     for (unsigned i = 0; i < 16; i += 5) {
         scene->view_projection[i] = 1;
         scene->light_view_projection[i] = 1;
@@ -108,7 +111,10 @@ static int32_t update(void *user, uint64_t now, const EngineEvent *events,
             128, 128, 0, 255, 128, 128, 128, 255, 128, 128, 255, 255, 128, 128, 255, 255
         };
         frame->surface_normal = test->material == MaterialVisibility ? ao : normal;
-        frame->surface_aux = aux;
+        static const uint8_t halfCoverage[] = {
+            255,255,255,128, 255,255,255,128, 255,255,255,128, 255,255,255,128
+        };
+        frame->surface_aux = test->msaa ? halfCoverage : aux;
         frame->surface_width = 4;
         frame->surface_height = 1;
         frame->surface_key = test->material == MaterialVisibility ? 3 : 1;
@@ -309,6 +315,27 @@ static void test_materials(NSString *directory, NSString *unoccluded) {
     assert(cut.r > cut.b && abs((int)shadow.r - lit.r) <= 2);
     assert(samples[0].upload_bytes == samples[1].upload_bytes + 4 * 4 * 3 + 16);
 
+    if ([MTLCreateSystemDefaultDevice() supportsTextureSampleCount:4]) {
+        path = [directory stringByAppendingPathComponent:@"coverage.png"];
+        options.capture_path = path.fileSystemRepresentation;
+        fixture((TestRun){.world = YES, .msaa = YES, .material = MaterialCutout}, options);
+        Pixel edge = read_pixel(path, 63, 36);
+        // Half the samples retain the red ground, half see the green cutout.
+        assert(edge.r > 40 && edge.r < cut.r && edge.g > 80);
+    }
+    // FXAA only touches world color. A separate profiling pass and a
+    // combined frame must preserve the same opaque overlay.
+    for (int split = 0; split < 2; ++split) {
+        path = [directory stringByAppendingPathComponent:split ? @"aa-split.png" : @"aa.png"];
+        options.capture_path = path.fileSystemRepresentation;
+        options.split_passes = split;
+        fixture((TestRun){.world = YES, .fxaa = YES}, options);
+        assert(samples[1].draws == 3);
+        Pixel ui = read_pixel(path, 5, 5);
+        assert(!ui.r && ui.g == 255 && ui.b == 255);
+    }
+    NSString *combined = [directory stringByAppendingPathComponent:@"aa.png"];
+    assert([[NSData dataWithContentsOfFile:combined] isEqual:[NSData dataWithContentsOfFile:path]]);
     path = [directory stringByAppendingPathComponent:@"atlas-albedo.png"];
     options = (EngineOptions){.capture_path = path.fileSystemRepresentation, .debug_view = ENGINE_VIEW_ALBEDO};
     fixture((TestRun){.world = YES, .material = MaterialRect}, options);

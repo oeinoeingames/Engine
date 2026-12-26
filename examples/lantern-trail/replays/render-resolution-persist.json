@@ -1,0 +1,169 @@
+{
+  "version": 2,
+  "seed": 0,
+  "ticks": 95,
+  "events": [
+    {
+      "sample": 800,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 1600,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 5600,
+      "action": 7,
+      "value": 32767
+    },
+    {
+      "sample": 6400,
+      "action": 7,
+      "value": 0
+    },
+    {
+      "sample": 9600,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 10400,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 12800,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 13600,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 16800,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 17600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 19200,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 20000,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 21600,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 22400,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 24000,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 24800,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 26400,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 27200,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 36000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 36800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 52000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 52800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 68000,
+      "action": 6,
+      "value": 32767
+    },
+    {
+      "sample": 68800,
+      "action": 6,
+      "value": 0
+    }
+  ],
+  "checks": [
+    {
+      "tick": 0,
+      "expect": {
+        "screen": "title",
+        "render_resolution": "720p"
+      }
+    },
+    {
+      "tick": 9,
+      "expect": {
+        "screen": "paused"
+      }
+    },
+    {
+      "tick": 36,
+      "expect": {
+        "screen": "settings"
+      }
+    },
+    {
+      "tick": 50,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "1080p"
+      }
+    },
+    {
+      "tick": 70,
+      "expect": {
+        "screen": "settings",
+        "render_resolution": "1440p"
+      }
+    },
+    {
+      "tick": 95,
+      "expect": {
+        "screen": "paused",
+        "render_resolution": "1440p"
+      }
+    }
+  ]
+}

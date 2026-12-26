@@ -1,0 +1,183 @@
+{
+  "version": 2,
+  "seed": 0,
+  "ticks": 170,
+  "events": [
+    {
+      "sample": 800,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 1600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 3200,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 4000,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 5600,
+      "action": 3,
+      "value": 32767
+    },
+    {
+      "sample": 6400,
+      "action": 3,
+      "value": 0
+    },
+    {
+      "sample": 8000,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 8800,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 10400,
+      "action": 3,
+      "value": 32767
+    },
+    {
+      "sample": 11200,
+      "action": 3,
+      "value": 0
+    },
+    {
+      "sample": 12800,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 13600,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 15200,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 16000,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 18400,
+      "action": 6,
+      "value": 32767
+    },
+    {
+      "sample": 19200,
+      "action": 6,
+      "value": 0
+    },
+    {
+      "sample": 22400,
+      "action": 5,
+      "value": 32767
+    },
+    {
+      "sample": 23200,
+      "action": 5,
+      "value": 0
+    },
+    {
+      "sample": 27200,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 52800,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 56000,
+      "action": 1,
+      "value": 32767
+    },
+    {
+      "sample": 71200,
+      "action": 1,
+      "value": 0
+    },
+    {
+      "sample": 73600,
+      "action": 2,
+      "value": 32767
+    },
+    {
+      "sample": 88800,
+      "action": 2,
+      "value": 0
+    },
+    {
+      "sample": 92000,
+      "action": 4,
+      "value": 32767
+    },
+    {
+      "sample": 127200,
+      "action": 4,
+      "value": 0
+    },
+    {
+      "sample": 132800,
+      "action": 7,
+      "value": 32767
+    },
+    {
+      "sample": 133600,
+      "action": 7,
+      "value": 0
+    }
+  ],
+  "checks": [
+    {
+      "tick": 5,
+      "expect": {
+        "screen": "settings"
+      }
+    },
+    {
+      "tick": 21,
+      "expect": {
+        "text_scale": 1.5,
+        "music_volume": 0.8999999761581421,
+        "effects_volume": 0.8999999761581421
+      }
+    },
+    {
+      "tick": 89,
+      "expect": {
+        "scene": "moss-court",
+        "sparks": 1
+      }
+    },
+    {
+      "tick": 170,
+      "expect": {
+        "screen": "paused",
+        "scene": "moss-court",
+        "sparks": 1,
+        "position": [
+          230,
+          112
+        ],
+        "can_continue": true
+      }
+    }
+  ]
+}

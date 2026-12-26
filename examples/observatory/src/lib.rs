@@ -7,7 +7,7 @@ use engine::{
     animation::{Clip, Keyframe, Playback, Playhead},
     audio::{AudioControl, AudioRenderer, Mixer, Profile},
     diagnostics::{Detail, Zones},
-    graphics::{alpha, rgb, Canvas, TextBuffer},
+    graphics::{alpha, rgb, text_width, Canvas, TextBuffer},
     host::{Action, Flow, Picture},
     model_asset::ModelAsset,
     runtime::{Game, Runtime, Tick},
@@ -90,7 +90,7 @@ pub fn create(headless: bool) -> (Runtime<Observatory>, AudioRenderer) {
         game,
         World::default(),
         Mixer::new(Profile::Basic),
-        (!headless).then(|| Canvas::new(640, 360).unwrap()),
+        (!headless).then(|| Canvas::scaled(640, 360, 2).unwrap()),
     )
 }
 
@@ -303,12 +303,12 @@ impl Game for Observatory {
             {
                 let x = [20, 125, 225, 333, 430, 534][i];
                 d.text(x, 333, 1, controls[i], gold);
-                d.text(x + controls[i].len() as i32 * 6 + 8, 333, 1, caption, sub);
+                d.text(x + text_width(controls[i], 1) + 8, 333, 1, caption, sub);
             }
         });
     }
 }
-#[cfg(any(target_os = "macos", target_os = "none"))]
+#[cfg(any(target_os = "macos", windows, target_os = "none"))]
 pub fn run() -> Result<(), i32> {
     let (mut game, mut audio) = create(false);
     engine::host::run(

@@ -1,0 +1,24 @@
+[package]
+name = "lantern-trail"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["host"] }
+libm = "0.2"
+scene = { path = "../../crates/scene" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[package.metadata.relay]
+title = "Lantern Trail"
+only_2d = true
+test_trace = "replays/journey.json"
+level_index = "levels/index.json"
+test_storage = true
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }

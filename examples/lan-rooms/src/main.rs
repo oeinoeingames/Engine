@@ -11,7 +11,7 @@ fn main() -> std::process::ExitCode {
             },
         );
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if lan_rooms::run().is_ok() {
         return std::process::ExitCode::SUCCESS;
     }

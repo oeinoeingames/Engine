@@ -7,6 +7,9 @@ import struct
 import zipfile
 from pathlib import Path
 
+FONT_NOTICE = "NanumGothic-OFL.txt"
+FONT_LICENSE = Path(__file__).resolve().parents[1]/"crates/engine/fonts/OFL.txt"
+
 
 def require(condition, message):
     if not condition:
@@ -50,6 +53,8 @@ def inspect(path, title, flat=False, check=False, pack=True):
         expected.update(("world.vert.dksh", "world.frag.dksh", "shadow.vert.dksh", "shadow.frag.dksh"))
     for shader in expected:
         require(contents.get(shader, b"").startswith(b"DKSH"), f"bad {shader}")
+    expected.add(FONT_NOTICE)
+    require(contents.get(FONT_NOTICE) == FONT_LICENSE.read_bytes(), "incorrect RomFS font license")
     if pack:
         expected.add("game.pak")
         require(contents.get("game.pak") == path.with_name("game.pak").read_bytes(),
@@ -73,6 +78,8 @@ def run(dist):
         "check-3d/night-relay-check.nro": ("Night Relay 3D Check", False, True),
         "orrery/night-relay.nro": ("Orrery 3D",),
         "sdk/observatory.nro": ("Observatory", False, False, False),
+        "sdk/alpine.nro": ("Alpine", False, False, False),
+        "sdk/ui-gallery.nro": ("UI Gallery", True, False, False),
         "sdk/lan-rooms.nro": ("LAN Rooms", True, False, False),
         "sdk/signal-run.nro": ("Signal Run", True, False, False),
         "sdk/latency-probe.nro": ("Latency Probe", True, False, False),
@@ -95,6 +102,9 @@ def run(dist):
     # measurement executables from overwriting one another when copied.
     output = dist/"relay-switch.zip"
     with zipfile.ZipFile(output, "w") as archive:
+        info = zipfile.ZipInfo(f"switch/{FONT_NOTICE}")
+        info.external_attr = 0o100644 << 16
+        archive.writestr(info, FONT_LICENSE.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         for filename, result in sorted(results.items()):
             title = result["title"].replace(" ", "")
             if filename.startswith("lean/"):
@@ -107,7 +117,8 @@ def run(dist):
             archive.writestr(info, (dist/filename).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
             result["sd_path"] = name
     with zipfile.ZipFile(output) as archive:
-        require(len(set(archive.namelist())) == len(matrix), "conflicting SD paths")
+        require(len(set(archive.namelist())) == len(matrix) + 1, "conflicting SD paths")
+        require(archive.read(f"switch/{FONT_NOTICE}") == FONT_LICENSE.read_bytes(), "incorrect font license")
         for entry in results.values():
             actual = hashlib.sha256(archive.read(entry["sd_path"])).hexdigest()
             require(actual == entry["sha256"], "packaged file changed")

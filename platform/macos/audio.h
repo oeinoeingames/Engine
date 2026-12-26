@@ -35,6 +35,7 @@ typedef struct MacAudioContext {
     void *user;
     MacClock clock;
     uint64_t latencyNS;
+    uint64_t nextPlaybackNS;
     uint32_t block;
     BOOL hasSampleTime;
     Float64 nextSampleTime;
@@ -54,7 +55,8 @@ OSStatus mac_audio_render(void *user, AudioUnitRenderActionFlags *flags,
 - (instancetype)initWithApp:(const EngineApp *)app block:(uint32_t)block clock:(MacClock)clock;
 - (BOOL)enableProfiling;
 - (void)takeProfile:(EngineSample *)sample through:(uint64_t)timeNS;
-- (BOOL)start;
+- (BOOL)startRequiringDevice:(BOOL)requireDevice;
+- (void)mixSilentlyThrough:(uint64_t)timeNS;
 - (void)stop;
 @end
 

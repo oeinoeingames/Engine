@@ -1,0 +1,170 @@
+{
+  "version": 1,
+  "properties": {
+    "label": "TIDAL GARDEN",
+    "label_ko": "물결 정원",
+    "width": 32,
+    "height": 14,
+    "ground": [
+      "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+      "~gg~gmgm~gm~mg~ggmg~gm~gg~mgmg~~",
+      "~mggmmggmggmggmmggmggmggmggmmgg~",
+      "~mmmmggggggggggggggmmmmmmmmmggg~",
+      "~mmgggmmgggmgggmmgggmmggmmgggmm~",
+      "~gmgmgmgmgmgmgmgmgmgpggggmgmgmg~",
+      "~ggmggpspggmggmpppmmpgmmppsgggm~",
+      "~pppppppppppppppppppppppppppppp~",
+      "~ggmmggmmpgmmggmgggmgggmggmmggm~",
+      "~mggggggmpmgmgmgmgmgmgmgmgggggg~",
+      "~mmggmmggpmmgggmgggmmgggmmggmmg~",
+      "~mmmmmmmggggggggggggggmmmmmmmmm~",
+      "~gm~gmgg~gg~mg~mggm~gm~gg~ggmg~~",
+      "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    ],
+    "decor": [
+      "r....r....rr....rr....rr....r...",
+      "...r......f.f....fbr......f.....",
+      ".f..f......f..f....b.f..f..f...r",
+      "r........b.........fffff........",
+      "..f....f...f....f....f.b.f....f.",
+      "..f.fbf.f.f..............f.fbf.r",
+      "...f..........f...f...f.......f.",
+      "................................",
+      "r...f.b.f...f......f...f...f.b.r",
+      ".f..............f.f.fbf.f.......",
+      ".f.b.f....f....f...f....f.b.f...",
+      "...fffff.........b........fffff.",
+      "..f..f.br...f..f......r..r..f..r",
+      "r....r.r.r....r.r....r.r....r.r."
+    ]
+  },
+  "objects": [
+    {
+      "id": "tiles",
+      "kind": "tilemap",
+      "asset": "twilight-tiles"
+    },
+    {
+      "id": "reed-light",
+      "position": [
+        144,
+        160,
+        0
+      ],
+      "prefab": "ember"
+    },
+    {
+      "id": "star-light",
+      "position": [
+        320,
+        80,
+        0
+      ],
+      "prefab": "ember"
+    },
+    {
+      "id": "waystone",
+      "position": [
+        232,
+        112,
+        0
+      ],
+      "prefab": "waystone"
+    },
+    {
+      "id": "arch",
+      "position": [
+        480,
+        112,
+        0
+      ],
+      "prefab": "gate"
+    },
+    {
+      "id": "ruin-1",
+      "position": [
+        104,
+        70,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          64,
+          24
+        ]
+      }
+    },
+    {
+      "id": "ruin-2",
+      "position": [
+        196,
+        158,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          42,
+          24
+        ]
+      }
+    },
+    {
+      "id": "ruin-3",
+      "position": [
+        274,
+        70,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          54,
+          30
+        ]
+      }
+    },
+    {
+      "id": "ruin-4",
+      "position": [
+        380,
+        155,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          69,
+          46
+        ]
+      }
+    },
+    {
+      "id": "ruin-5",
+      "position": [
+        425,
+        71,
+        0
+      ],
+      "kind": "ruin",
+      "properties": {
+        "size": [
+          50,
+          25
+        ]
+      }
+    }
+  ],
+  "spawns": [
+    {
+      "id": "west",
+      "position": [
+        40,
+        112,
+        0
+      ]
+    }
+  ],
+  "transitions": []
+}

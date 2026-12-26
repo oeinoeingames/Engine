@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "start": {"scene": "vault", "spawn": "threshold"},
+  "scenes": [{"id": "vault", "path": "levels/vault.json"}],
+  "prefabs": [
+    {"id": "receiver", "path": "levels/receiver.json"},
+    {"id": "wall", "path": "levels/wall.json"}
+  ],
+  "assets": [
+    {"id": "vault", "path": "assets/prism-vault.rmodel", "source": "art/prism-vault.glb", "environment": {"path": "art/vault.hdr", "intensity": 1.6}},
+    {"id": "prism", "path": "assets/prism.rmodel", "source": "art/prism.glb"},
+    {"id": "gate", "path": "assets/gate.rmodel", "source": "art/gate.glb"}
+  ]
+}

@@ -57,7 +57,11 @@ $(ROMFS)/check:
 	@echo 1 > $@
 $(TARGET).nro: $(ROMFS)/check
 endif
-$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) sync-assets
+$(ROMFS)/NanumGothic-OFL.txt: $(ROOT)/crates/engine/fonts/OFL.txt link-inputs
+	@mkdir -p $(@D)
+	@cp "$<" "$@"
+
+$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) sync-assets $(ROMFS)/NanumGothic-OFL.txt
 # The archive path or optional link objects can change across make invocations.
 $(TARGET).elf: $(OFILES) Makefile link-inputs
 
@@ -72,13 +76,22 @@ $(BUILD)/%.o: %.c Makefile link-inputs
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(ROMFS)/shaders/%.vert.dksh: shaders/%.vert link-inputs
-	@mkdir -p $(@D)
-	uam -s vert -o $@ $<
-
-$(ROMFS)/shaders/%.frag.dksh: shaders/%.frag link-inputs
-	@mkdir -p $(@D)
-	uam -s frag -o $@ $<
+# uam can emit different instruction schedules for identical sources.
+# Share one compiled binary per source, stage and compiler across NROs.
+$(ROMFS)/shaders/%.dksh: shaders/% link-inputs
+	@set -eu; \
+	mkdir -p "$(@D)" "$(ROOT)/target/dksh"; \
+	tool=$$(command -v uam); \
+	if command -v sha256sum >/dev/null; then hash=sha256sum; else hash='shasum -a 256'; fi; \
+	digests=$$($$hash "$$tool" "$<"); \
+	key=$$(printf '%s' "$$digests" | $$hash | cut -d' ' -f1); \
+	cache="$(ROOT)/target/dksh/$$key-$(@F)"; \
+	if [ ! -s "$$cache" ]; then \
+	    tmp="$$cache.$$$$"; trap 'rm -f "$$tmp"' EXIT; \
+	    "$$tool" -s "$(subst .,,$(suffix $<))" -o "$$tmp" "$<"; \
+	    mv "$$tmp" "$$cache"; \
+	fi; \
+	cp "$$cache" "$@"
 
 ifneq ($(strip $(PAK)),)
 sync-assets: $(PAK)

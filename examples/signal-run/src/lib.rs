@@ -79,7 +79,7 @@ pub fn create(headless: bool) -> (Runtime<SignalRun>, AudioRenderer) {
         game,
         world,
         mixer,
-        (!headless).then(|| Canvas::new(320, 180).unwrap()),
+        (!headless).then(|| Canvas::scaled(320, 180, 4).unwrap()),
     )
 }
 impl Game for SignalRun {

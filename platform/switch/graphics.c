@@ -32,6 +32,7 @@ enum {
 
 typedef struct GpuImage {
     DkImage image;
+    DkMsMode samples;
     DkMemBlock memory;
     uint32_t width, height;
 } GpuImage;
@@ -63,7 +64,7 @@ struct SwitchGraphics {
     DkSwapchain swapchain;
     DkMemBlock code, command_storage, shared, vertices, ui_upload;
     DkShader world_vertex, world_fragment, shadow_vertex, shadow_fragment, ui_vertex, ui_fragment;
-    GpuImage screen[SCREEN_COUNT], depth, shadow, ui, scaled;
+    GpuImage screen[SCREEN_COUNT], depth, shadow, ui, scaled, multisample;
     GpuImage albedo, normals, aux, environment;
     DkMemBlock map_upload, env_upload;
     uint64_t map_key, env_key, submitted_index;
@@ -127,14 +128,19 @@ static bool resize_buffer(SwitchGraphics *graphics, DkMemBlock *memory, uint64_t
     return *memory != NULL;
 }
 
-static bool resize_image(SwitchGraphics *graphics, GpuImage *image, uint32_t width,
-                         uint32_t height, DkImageFormat format, uint32_t flags) {
-    if (image->memory && image->width == width && image->height == height) return true;
+static bool resize_sampled_image(SwitchGraphics *graphics, GpuImage *image, uint32_t width,
+                         uint32_t height, DkImageFormat format, uint32_t flags, DkMsMode samples) {
+    if (image->memory && image->samples == samples && image->width == width && image->height == height) return true;
     release(graphics, &image->memory);
     DkImageLayoutMaker maker;
     dkImageLayoutMakerDefaults(&maker, graphics->device);
     maker.dimensions[0] = width;
     maker.dimensions[1] = height;
+    image->samples = samples;
+    if (samples != DkMsMode_1x) {
+        maker.type = DkImageType_2DMS;
+        maker.msMode = samples;
+    }
     maker.format = format;
     maker.flags = flags;
     DkImageLayout layout;
@@ -146,6 +152,11 @@ static bool resize_image(SwitchGraphics *graphics, GpuImage *image, uint32_t wid
     image->width = width;
     image->height = height;
     return true;
+}
+
+static bool resize_image(SwitchGraphics *graphics, GpuImage *image, uint32_t width,
+                         uint32_t height, DkImageFormat format, uint32_t flags) {
+    return resize_sampled_image(graphics, image, width, height, format, flags, DkMsMode_1x);
 }
 
 static bool load_shader(SwitchGraphics *graphics, DkShader *shader, const char *path,
@@ -195,7 +206,7 @@ SwitchGraphics *switch_graphics_open(const EngineOptions *options) {
     for (unsigned i = 0; i < SCREEN_COUNT; ++i) {
         if (!resize_image(graphics, &graphics->screen[i], SCREEN_WIDTH, SCREEN_HEIGHT,
                           DkImageFormat_RGBA8_Unorm_sRGB,
-                          DkImageFlags_UsageRender | DkImageFlags_UsagePresent)) goto error;
+                          DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine)) goto error;
         screens[i] = &graphics->screen[i].image;
     }
     DkSwapchainMaker swapchain;
@@ -418,17 +429,21 @@ static void upload_textures(SwitchGraphics *graphics, DkCmdBuf cmd, bool ui) {
 }
 
 static bool prepare_world(SwitchGraphics *graphics, const EngineFrame *frame,
-                          uint32_t width, uint32_t height, EngineSample *sample) {
+                          uint32_t width, uint32_t height, DkMsMode samples, bool scaled, EngineSample *sample) {
     const EngineScene *scene = &frame->scene;
     uint64_t vertex_bytes = (uint64_t)scene->vertex_count * sizeof(EngineVertex);
     if (!scene->vertices || scene->vertex_count % 3 != 0 ||
         !resize_buffer(graphics, &graphics->vertices, vertex_bytes) ||
-        !resize_image(graphics, &graphics->depth, width, height,
-                      DkImageFormat_ZF32, DkImageFlags_UsageRender)) return false;
+        !resize_sampled_image(graphics, &graphics->depth, width, height,
+                      DkImageFormat_ZF32, DkImageFlags_UsageRender, samples)) return false;
+    if (samples != DkMsMode_1x) {
+        if (!resize_sampled_image(graphics,&graphics->multisample,width,height,
+                DkImageFormat_RGBA8_Unorm_sRGB,DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine,samples)) return false;
+    } else release(graphics, &graphics->multisample.memory);
 
-    if (height < SCREEN_HEIGHT) {
+    if (scaled) {
         if (!resize_image(graphics, &graphics->scaled, width, height,
-                          DkImageFormat_RGBA8_Unorm_sRGB, DkImageFlags_UsageRender)) return false;
+                          DkImageFormat_RGBA8_Unorm_sRGB, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) return false;
         set_texture(graphics, WORLD_IMAGE_SLOT, &graphics->scaled);
     } else release(graphics, &graphics->scaled.memory);
 
@@ -464,6 +479,7 @@ static bool prepare_world(SwitchGraphics *graphics, const EngineFrame *frame,
     }
     uniforms.material_options[0] = graphics->exposure;
     uniforms.material_options[1] = (float)graphics->debug_view;
+    uniforms.material_options[3] = samples != DkMsMode_1x;
     uniforms.material_options[2] = graphics->aux.memory != NULL;
     memcpy(dkMemBlockGetCpuAddr(graphics->shared), &uniforms, sizeof(uniforms));
     memcpy(dkMemBlockGetCpuAddr(graphics->vertices), scene->vertices, vertex_bytes);
@@ -501,9 +517,13 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
 #endif
     uint32_t height = world ? resolution_height(graphics->scale.level) : SCREEN_HEIGHT;
     uint32_t width = height * 16 / 9;
-    bool scaled = height < SCREEN_HEIGHT;
+    float aa = world && !graphics->debug_view ? scene->reserved : ENGINE_AA_OFF;
+    bool fxaa = aa == ENGINE_AA_FXAA;
+    bool scaled = height < SCREEN_HEIGHT || fxaa;
+    DkMsMode samples = aa == ENGINE_AA_MSAA_4X ? DkMsMode_4x :
+                       aa == ENGINE_AA_MSAA_2X ? DkMsMode_2x : DkMsMode_1x;
     if (world) {
-        if (!prepare_world(graphics, frame, width, height, sample)) return false;
+        if (!prepare_world(graphics, frame, width, height, samples, scaled, sample)) return false;
     } else {
         release(graphics, &graphics->albedo.memory);
         release(graphics, &graphics->normals.memory);
@@ -512,6 +532,7 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         release(graphics, &graphics->scaled.memory);
         release(graphics, &graphics->vertices);
         release(graphics, &graphics->depth.memory);
+        release(graphics, &graphics->multisample.memory);
         release(graphics, &graphics->shadow.memory);
     }
     bool overlay = frame->rgba != NULL;
@@ -590,7 +611,19 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
     if (split && world) mark_pass(cmd, shared, GPU_WORLD_START);
     DkImageView target;
     if (scaled) dkImageViewDefaults(&target, &graphics->scaled.image);
-    dkCmdBufBindRenderTarget(cmd, scaled ? &target : &screen, world ? &depth : NULL);
+    DkImageView multi;
+    DkImageView *destination = scaled ? &target : &screen;
+    DkMultisampleState ms;
+    dkMultisampleStateDefaults(&ms);
+    if (samples != DkMsMode_1x) {
+        dkImageViewDefaults(&multi, &graphics->multisample.image);
+        ms.mode = samples;
+        ms.rasterizerMode = samples;
+        ms.alphaToCoverageEnable = true;
+        dkMultisampleStateSetLocations(&ms, NULL, 0);
+        dkCmdBufBindMultisampleState(cmd, &ms);
+    }
+    dkCmdBufBindRenderTarget(cmd, samples == DkMsMode_1x ? destination : &multi, world ? &depth : NULL);
     set_area(cmd, width, height);
     dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, srgb_to_linear(scene->clear_rgb[0]),
                            srgb_to_linear(scene->clear_rgb[1]), srgb_to_linear(scene->clear_rgb[2]),
@@ -611,6 +644,14 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         }
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, scene->vertex_count, 1, 0, 0);
     }
+    if (samples != DkMsMode_1x) {
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
+        dkCmdBufResolveImage(cmd, &multi, destination);
+        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        dkMultisampleStateDefaults(&ms);
+        dkCmdBufBindMultisampleState(cmd, &ms);
+        dkCmdBufBindRenderTarget(cmd, destination, NULL);
+    }
     if (scaled) {
         // Magnify the linear-light scene with a filtered sampler, then composite
         // the pixel UI at full output resolution using the nearest sampler.
@@ -623,7 +664,7 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         const DkShader *shaders[] = { &graphics->ui_vertex, &graphics->ui_fragment };
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(WORLD_IMAGE_SLOT, 1));
-        dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, fxaa ? 4 : 0, 0);
     }
     if (split && world) mark_pass(cmd, shared, GPU_WORLD_END);
     if (overlay) {
@@ -681,6 +722,7 @@ void switch_graphics_close(SwitchGraphics *graphics) {
     if (graphics->queue) dkQueueDestroy(graphics->queue);
     for (unsigned i = 0; i < SCREEN_COUNT; ++i) release(graphics, &graphics->screen[i].memory);
     release(graphics, &graphics->depth.memory);
+    release(graphics, &graphics->multisample.memory);
     release(graphics, &graphics->shadow.memory);
     release(graphics, &graphics->ui.memory);
     release(graphics, &graphics->scaled.memory);

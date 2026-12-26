@@ -1,0 +1,10 @@
+{"version":2,"seed":17,"ticks":49,
+ "events": [
+   {"sample":28800,"action":12,"value":32767},
+   {"sample":29600,"action":12,"value":0}
+ ],
+ "checks": [
+   {"tick":0,"expect":{"screen":"title","settings_load":"current","render_resolution":"1440p"}},
+   {"tick":38,"expect":{"screen":"playing","render_resolution":"1440p"}}
+ ]
+}

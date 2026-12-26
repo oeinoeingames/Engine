@@ -169,15 +169,38 @@ impl ReferenceRenderer {
         height: u32,
         maps: Option<&SurfaceMaps>,
     ) -> Result<&[u8], RasterError> {
-        self.render_inner(
+        self.render_view(
             frame,
             vertices,
-            [width as usize, height as usize],
+            width,
+            height,
             DebugSettings {
                 maps,
                 ..DebugSettings::default()
             },
-            Capture::None,
+        )
+    }
+
+    /// Renders an SDR view while retaining only the buffers needed for that view.
+    pub fn render_view(
+        &mut self,
+        frame: &EngineScene,
+        vertices: &[EngineVertex],
+        width: u32,
+        height: u32,
+        settings: DebugSettings<'_>,
+    ) -> Result<&[u8], RasterError> {
+        let capture = if settings.view == DebugView::Overdraw {
+            Capture::Frame
+        } else {
+            Capture::None
+        };
+        self.render_inner(
+            frame,
+            vertices,
+            [width as usize, height as usize],
+            settings,
+            capture,
         )
     }
 

@@ -42,7 +42,7 @@ fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let capture = (args.first().is_some_and(|s| s == "--offscreen")).then(|| {
             std::ffi::CString::new(args.get(1).map_or("signal.png", String::as_str)).unwrap()
@@ -54,9 +54,9 @@ fn main() -> std::process::ExitCode {
             max_frames: if capture.is_some() { 51 } else { 0 },
             ..Default::default()
         };
-        engine::host::run(&mut app, &mut audio, options).expect("macOS host failed");
+        engine::host::run(&mut app, &mut audio, options).expect("desktop host failed");
         std::process::ExitCode::SUCCESS
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     panic!("Use --headless or build the Switch static library");
 }

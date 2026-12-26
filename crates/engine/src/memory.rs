@@ -279,7 +279,10 @@ impl MemorySample {
             Pressure::Normal
         }
     }
-    #[cfg(any(all(target_os = "macos", feature = "host"), target_os = "none"))]
+    #[cfg(any(
+        all(any(target_os = "macos", windows), feature = "host"),
+        target_os = "none"
+    ))]
     pub fn current() -> Option<Self> {
         unsafe extern "C" {
             fn engine_memory_sample(physical: *mut u64, available: *mut u64, footprint: *mut u64);
@@ -295,7 +298,10 @@ impl MemorySample {
             footprint: footprint as usize,
         })
     }
-    #[cfg(not(any(all(target_os = "macos", feature = "host"), target_os = "none")))]
+    #[cfg(not(any(
+        all(any(target_os = "macos", windows), feature = "host"),
+        target_os = "none"
+    )))]
     pub fn current() -> Option<Self> {
         None
     }

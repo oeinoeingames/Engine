@@ -8,18 +8,27 @@ spatial = ["audio/spatial"]
 default = ["spatial", "std", "3d"]
 std = ["dep:socket2"]
 3d = ["dep:scene"]
-host = []
-frame-dump = ["dep:serde_json"]
+host = ["dep:png", "dep:pollster", "dep:raw-window-handle", "dep:wgpu"]
+frame-dump = []
 testing = ["std", "frame-dump", "serde_json/std"]
 
 [dependencies]
+taffy = { version = "0.17", default-features = false, features = ["alloc","taffy_tree","flexbox"] }
+ab_glyph = { version = "0.2.33", default-features = false, features = ["libm"] }
+libm = "0.2"
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
-serde_json = {version = "1", optional = true, default-features = false, features=["alloc"]}
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 audio = { path = "../audio",default-features = false }
 scene = { path = "../scene", optional = true }
 
 [target.'cfg(not(target_os = "none"))'.dependencies]
 socket2 = {version="0.6", optional=true,features=["all"]}
+
+[target.'cfg(windows)'.dependencies]
+png = { version = "0.18", optional = true }
+pollster = { version = "1", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+wgpu = { version = "31", optional = true, default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 
 [build-dependencies]
 cc = "1"

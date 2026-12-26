@@ -17,7 +17,7 @@
 - Apple Silicon에서 `DEVKITPRO`를 설정하지 않으면 [로컬 빌드 런처](../platform/switch/build-local.py)가 [공식 ARM64 이미지](https://hub.docker.com/r/devkitpro/devkita64)와 Alpine 부팅 파일, [vfkit](https://github.com/crc-org/vfkit)을 내려받아 검사한다. 워크스페이스를 공유한 일회성 Linux VM에서 컴파일한다. 이 경로에는 Python 3.12 이상과 가상화 지원이 필요하다. 도구 캐시는 이 Mac에서 약 2.8GiB였다.
 - 설치된 nightly에 `rust-src`가 없을 때 [로컬 준비 스크립트](../scripts/local-rust-src.py)가 rustup 매니페스트의 해당 파일과 해시를 사용한다. 설치된 컴파일러는 변경하지 않는다. 최초 준비에 네트워크가 필요하다.
 - `scripts/arm64.sh`는 `aarch64-unknown-none`에서 `core`와 `alloc`까지 PIC로 빌드한다. C 진입점과 마지막 링크, RomFS, NACP 및 NRO는 devkitPro가 맡는다. Zig 객체는 Rust 정적 라이브러리에 포함된다. `platform/switch/night-relay.elf`와 `.map`, `.lst`에서 링크 결과를 볼 수 있다.
-- 빌드 위치가 달라져도 NRO를 비교할 수 있도록 Rust의 오류 위치에는 줄과 열만 넣고 릴리스 Zig 객체에서 디버그 경로를 제거한다. 같은 도구 버전과 소스, 빌드 옵션으로 만든 `dist/relay-switch.zip`은 `shasum -a 256` 또는 `cmp`로 비교할 수 있다. 링크 맵에는 개발용 로컬 경로가 남을 수 있어 배포 파일에서 제외한다.
+- 빌드 위치가 달라져도 NRO를 비교할 수 있도록 Rust의 오류 위치에는 줄과 열만 넣고 릴리스 Zig 객체에서 디버그 경로를 제거한다. 같은 소스에서도 uam이 서로 다른 바이트를 출력할 수 있어 컴파일러와 셰이더 소스의 SHA-256을 기준으로 `target/dksh`에서 컴파일 결과를 공유한다. 새 환경에서 재빌드한 ZIP과 바이트 단위로 일치한다는 보장은 없다. 링크 맵에는 개발용 로컬 경로가 남을 수 있어 배포 파일에서 제외한다.
 
 ## SD 카드용 패키지
 
@@ -26,7 +26,7 @@ scripts/package.sh switch
 python3 scripts/inspect_nro.py dist
 ```
 
-`dist/relay-switch.zip`에는 실행 경로가 서로 다른 11개 NRO가 있다. 압축을 풀면 나오는 `switch` 디렉터리를 SD 카드의 같은 위치에 합친다. NRO 안에 게임 데이터와 셰이더가 들어 있다. 별도의 `game.pak` 복사는 필요 없다. 각 파일의 해시와 내부 파일 목록, 셰이더별 SHA-256은 `dist/proof/nro.json`에 기록한다. 여러 앱의 같은 이름의 DKSH 파일이 서로 다르면 검사가 실패한다.
+`dist/relay-switch.zip`에는 실행 경로가 서로 다른 13개 NRO가 있다. 압축을 풀면 나오는 `switch` 디렉터리를 SD 카드의 같은 위치에 합친다. NRO 안에 게임 데이터와 셰이더가 들어 있다. 별도의 `game.pak` 복사는 필요 없다. 각 파일의 해시와 내부 파일 목록, 셰이더별 SHA-256은 `dist/proof/nro.json`에 기록한다. 여러 앱의 같은 이름의 DKSH 파일이 서로 다르면 검사가 실패한다.
 
 | SD 하위 폴더 | 쓰임 |
 |---|---|
@@ -39,9 +39,13 @@ python3 scripts/inspect_nro.py dist
 | LatencyProbe | A로 테스트 펄스, B로 종료 |
 | Orrery3D | Blender 모델, 재질과 파노라마 반사를 적용한 리듬 게임 |
 | Observatory | 셰이프 키·관절·정점 색상을 사용하는 Rust 뷰어 |
+| Alpine | 왼쪽·A로 회전하고 위·X로 축소·확대한다. ZL로 안티앨리어싱을 전환한다. −로 물결을 멈추고 +로 초기화한다. |
+| UIGallery | 방향키나 스틱으로 선택하고 A로 바꾼다. 휴대 모드에서는 화면의 버튼을 터치할 수 있다. |
 | LANRooms | UDP 멀티캐스트로 공개한 방을 열고 목록에서 접속하는 예제 |
 
 일반판에서 왼쪽·위·X·A로 노트를 입력한다. +는 확인, −는 일시정지, ZR은 무대 전환, ZL은 가림벽, B는 뒤로 가기, L+R은 종료다. 기본 예제의 최고 점수는 [Storage](storage.md)의 `score` 키에 저장한다. `sdmc:/switch/relay/night-relay.0`과 `.1`이 두 세대이며 다른 제목과 채보는 `relay-<슬롯>` 이름으로 구별한다. 처음 열 때 이전 `.save`가 있으면 이어서 읽는다.
+
+SDK 게임에서 `Game::physical_input()`을 켜면 휴대 모드 또는 첫 번째 컨트롤러의 버튼과 양쪽 스틱을 액션에 바인딩할 수 있다. 버튼 이름은 위치를 뜻하므로 Switch의 B·A·Y·X가 각각 South·East·West·North에 대응한다. ZL과 ZR은 누름 여부를 0과 최댓값으로 전달한다.
 
 ## 컨트롤러 입력을 Mac에서 재현하기
 

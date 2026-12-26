@@ -215,7 +215,7 @@ fn pcm_impulse_at_sample_123_survives_packing_and_non_tick_start() {
     let bad = engine(&dir, &["--pak", "bad.pak", "replay", "sync.json"], false);
     assert!(bad.to_string().contains("streamed PCM"), "{bad}");
 }
-#[cfg(all(target_os = "macos", feature = "host"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "host"))]
 #[test]
 fn early_frame_limit_cannot_skip_assertions() {
     let tmp = tempdir().unwrap();
@@ -631,15 +631,19 @@ fn profiles_are_bounded_inspectable_and_regression_gates_require_valid_comparabl
     assert_eq!(dump["fingerprint"], p["dump_id"]);
     assert_eq!(dump["regions"].as_array().unwrap().len(), 2);
     assert_eq!(dump["regions"][1]["name"], "overlay");
-    assert_eq!(dump["regions"][1]["bytes"], 640 * 360 * 4);
+    assert_eq!(dump["regions"][1]["bytes"], 1280 * 720 * 4);
     let diff = engine(root, &["dump", "diff", "a/frame.ram", "a/frame.ram"], true);
     assert!(diff["changes"]
         .as_array()
         .unwrap()
         .iter()
         .all(|v| v["changed_bytes"] == 0));
-    engine(root, &["dump", "pixel", "a/frame.ram", "639", "359"], true);
-    engine(root, &["dump", "pixel", "a/frame.ram", "640", "360"], false);
+    engine(root, &["dump", "pixel", "a/frame.ram", "1279", "719"], true);
+    engine(
+        root,
+        &["dump", "pixel", "a/frame.ram", "1280", "720"],
+        false,
+    );
     engine(
         root,
         &["dump", "render", "a/frame.ram", "--capture", "rerender.png"],

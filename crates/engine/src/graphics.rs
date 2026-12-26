@@ -14,23 +14,18 @@ pub const fn alpha(c: u32, a: u8) -> u32 {
 }
 pub const WHITE: u32 = u32::MAX;
 
-fn advance(ch: char, size: i32) -> i32 {
-    if hangul::supported(ch) {
-        (7 * size).max(hangul::SIDE) + size
-    } else {
-        6 * size
-    }
-}
-/// Width of the widest line in canvas pixels, excluding trailing spacing.
+/// Width of the widest line in logical canvas units.
 pub fn text_width(text: &str, size: i32) -> i32 {
     if !(1..=2048).contains(&size) {
         return 0;
     }
+    let face = font::face();
     text.split('\n')
         .map(|line| {
             line.chars()
-                .fold(0i32, |w, ch| w.saturating_add(advance(ch, size)))
-                .saturating_sub(size)
+                .fold(0i32, |w, ch| {
+                    w.saturating_add(font::advance(&face, ch, size))
+                })
                 .max(0)
         })
         .max()
@@ -41,10 +36,11 @@ pub fn fit_text(text: &str, size: i32, width: i32) -> &str {
     if !(1..=2048).contains(&size) || width <= 0 {
         return "";
     }
+    let face = font::face();
     let mut w = 0i32;
     for (index, ch) in text.char_indices() {
-        w = w.saturating_add(advance(ch, size));
-        if ch == '\n' || w.saturating_sub(size) > width {
+        w = w.saturating_add(font::advance(&face, ch, size));
+        if ch == '\n' || w > width {
             return &text[..index];
         }
     }
@@ -72,6 +68,14 @@ impl Rect {
             y,
             end_x.saturating_sub(x).max(0),
             end_y.saturating_sub(y).max(0),
+        )
+    }
+    fn scaled(self, density: i32) -> Self {
+        Self::new(
+            self.x.saturating_mul(density),
+            self.y.saturating_mul(density),
+            self.w.saturating_mul(density),
+            self.h.saturating_mul(density),
         )
     }
     fn valid(self) -> bool {
@@ -123,13 +127,24 @@ unsafe extern "C" {
 }
 
 pub struct Canvas {
+    density: i32,
     width: u32,
     height: u32,
     pixels: Vec<u32>,
+    glyphs: font::Cache,
     scratch: Vec<Command>,
 }
 impl Canvas {
     pub fn new(width: u32, height: u32) -> Option<Self> {
+        Self::scaled(width, height, 1)
+    }
+    /// Draw in logical units with `density` physical pixels per axis per unit.
+    /// Width, height, pixel slices and texture bounds describe physical pixels.
+    /// Sprite sources retain the source texture's own pixel coordinates.
+    pub fn scaled(width: u32, height: u32, density: i32) -> Option<Self> {
+        let scale = u32::try_from(density).ok()?;
+        let width = width.checked_mul(scale)?;
+        let height = height.checked_mul(scale)?;
         let n = pixel_count(width, height)?;
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(n).ok()?;
@@ -137,7 +152,9 @@ impl Canvas {
         Some(Self {
             width,
             height,
+            density,
             pixels,
+            glyphs: font::Cache::default(),
             scratch: Vec::new(),
         })
     }
@@ -168,14 +185,24 @@ impl Canvas {
         }
     }
     pub fn resident_bytes(&self) -> usize {
-        self.pixels.capacity() * 4 + self.scratch.capacity() * core::mem::size_of::<Command>()
+        self.glyphs.bytes
+            + self.pixels.capacity() * 4
+            + self.scratch.capacity() * core::mem::size_of::<Command>()
     }
     /// Texture borrows outlive the closure, including the final synchronous flush.
     pub fn paint<'tex>(&mut self, f: impl FnOnce(&mut DrawList<'_, 'tex>)) -> usize {
         self.scratch.clear();
+        self.glyphs.begin();
         let mut list = DrawList {
+            glyphs: &mut self.glyphs,
             commands: &mut self.scratch,
-            clip: Rect::new(0, 0, self.width as i32, self.height as i32),
+            density: self.density,
+            clip: Rect::new(
+                0,
+                0,
+                self.width as i32 / self.density,
+                self.height as i32 / self.density,
+            ),
             layer: 0,
             unsorted: false,
             _textures: PhantomData,
@@ -201,6 +228,8 @@ impl Canvas {
     }
 }
 pub struct DrawList<'a, 'tex> {
+    density: i32,
+    glyphs: &'a mut font::Cache,
     commands: &'a mut Vec<Command>,
     clip: Rect,
     layer: u8,
@@ -228,7 +257,13 @@ impl<'tex> DrawList<'_, 'tex> {
         self.clip = old;
     }
     fn add(&mut self, mut cmd: Command) {
-        if cmd.tint >> 24 == 0 || !self.clip.intersection(cmd.dest).valid() {
+        cmd.dest = cmd.dest.scaled(self.density);
+        self.add_physical(cmd);
+    }
+    // Glyph destinations are already physical. Clips are always logical.
+    fn add_physical(&mut self, mut cmd: Command) {
+        cmd.clip = self.clip.scaled(self.density);
+        if cmd.tint >> 24 == 0 || !cmd.clip.intersection(cmd.dest).valid() {
             return;
         }
         assert!(self.commands.len() < 1 << 24, "too many draw calls");
@@ -319,74 +354,54 @@ impl<'tex> DrawList<'_, 'tex> {
             }
         }
     }
-    /// Original 5×7 Latin and composed 17×17 Korean pixel lettering.
-    /// Hangul stays at least 17 pixels high. Unknown characters use '?'.
+    /// Draw proportional text using the embedded Korean and Latin typeface.
     pub fn text(&mut self, x: i32, y: i32, size: i32, text: &str, color: u32) {
-        if !(1..=2048).contains(&size) {
+        if !(1..=2048).contains(&size) || color >> 24 == 0 {
             return;
         }
+        let face = font::face();
         let (mut px, mut py) = (x, y);
-        let spacing = if text.chars().any(hangul::supported) {
-            (9 * size).max(19)
-        } else {
-            9 * size
-        };
+        let physical = size * self.density;
+        let raster = physical.min(32);
+        let rescale = |v: i32| (i64::from(v) * i64::from(physical) / i64::from(raster)) as i32;
         for ch in text.chars() {
             if ch == '\n' {
                 px = x;
-                py = py.saturating_add(spacing);
+                py = py.saturating_add(11 * size);
                 continue;
             }
-            if hangul::supported(ch) {
-                let side = (7 * size).max(hangul::SIDE);
-                let top = py.saturating_add((7 * size - side) / 2);
-                let scale = |v: i32| (v * side + 8) / hangul::SIDE;
-                for (i, bits) in hangul::rows(ch).into_iter().enumerate() {
-                    let i = i as i32;
-                    let mut col = 0;
-                    while col < hangul::SIDE {
-                        if bits & (1 << col) == 0 {
-                            col += 1;
-                            continue;
-                        }
-                        let start = col;
-                        while col < hangul::SIDE && bits & (1 << col) != 0 {
-                            col += 1;
-                        }
-                        self.fill(
-                            px.saturating_add(scale(start)),
-                            top.saturating_add(scale(i)),
-                            scale(col) - scale(start),
-                            scale(i + 1) - scale(i),
-                            color,
-                        );
-                    }
-                }
-                px = px.saturating_add(side + size);
-                continue;
-            }
-            let glyph = font::rows(ch.to_ascii_uppercase());
-            for (i, bits) in glyph.iter().enumerate() {
-                let mut j = 0;
-                while j < 5 {
-                    if bits & (16 >> j) == 0 {
-                        j += 1;
-                        continue;
-                    }
-                    let first = j;
-                    while j < 5 && bits & (16 >> j) != 0 {
-                        j += 1
-                    }
-                    self.fill(
-                        px.saturating_add(first * size),
-                        py.saturating_add(i as i32 * size),
-                        (j - first) * size,
-                        size,
-                        color,
+            if self
+                .clip
+                .intersection(Rect::new(
+                    px.saturating_sub(size * 3),
+                    py.saturating_sub(size * 3),
+                    size * 18,
+                    size * 16,
+                ))
+                .valid()
+            {
+                if let Some(mask) = self.glyphs.get(&face, ch, raster) {
+                    let b = mask.bounds;
+                    let dest = Rect::new(
+                        px * self.density + rescale(b.x),
+                        (py + 7 * size) * self.density + rescale(b.y),
+                        rescale(b.w),
+                        rescale(b.h),
                     );
+                    let cmd = Command {
+                        pixels: mask.pixels.as_ptr().cast(),
+                        pitch: b.w as u32,
+                        tint: color,
+                        source: Rect::new(0, 0, b.w, b.h),
+                        dest,
+                        clip: self.clip,
+                        flags: 0,
+                        order: 0,
+                    };
+                    self.add_physical(cmd);
                 }
             }
-            px = px.saturating_add(6 * size);
+            px = px.saturating_add(font::advance(&face, ch, size));
         }
     }
 }
@@ -429,20 +444,42 @@ impl<'a> Atlas<'a> {
 }
 #[path = "font.rs"]
 mod font;
-#[path = "hangul.rs"]
-mod hangul;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn mixed_script_metrics_match_canvas_bounds() {
-        assert_eq!(text_width("AB", 2), 22);
-        assert_eq!(fit_text("밤의 질주", 3, 45), "밤의");
-        assert_eq!(fit_text("가ABC", 1, 16), "");
-        assert_eq!(text_width("달A\n안녕", 1), 35);
+        assert!(text_width("WWW", 2) > text_width("iii", 2));
+        assert_eq!(fit_text("밤의 질주", 3, text_width("밤의", 3)), "밤의");
+        assert_eq!(fit_text("가ABC", 1, 3), "");
+        assert_eq!(text_width("달A\n안녕", 1), text_width("안녕", 1));
         let mut c = Canvas::new(35, 17).unwrap();
         c.paint(|d| d.text(0, 5, 1, "안녕", WHITE));
         assert!(c.pixels().iter().filter(|p| **p != 0).count() > 65);
+    }
+    #[test]
+    fn density_scales_destinations_and_clips_but_preserves_source_texels() {
+        assert!(Canvas::scaled(1, 1, 0).is_none());
+        assert!(Canvas::scaled(1, 1, -1).is_none());
+        assert!(Canvas::scaled(u32::MAX, 1, 2).is_none());
+        let mut canvas = Canvas::scaled(3, 2, 2).unwrap();
+        assert_eq!((canvas.width(), canvas.height()), (6, 4));
+        let bytes = [255, 0, 0, 255, 0, 255, 0, 255];
+        let tex = Texture::new(2, 1, &bytes).unwrap();
+        canvas.paint(|d| {
+            d.fill(0, 0, 3, 2, WHITE);
+            d.clipped(Rect::new(1, 1, 1, 1), |d| {
+                d.image(tex, Rect::new(0, 0, 2, 2));
+            });
+        });
+        assert_eq!(&canvas.pixels()[..12], &[WHITE; 12]);
+        for row in canvas.pixels()[12..].as_chunks::<6>().0 {
+            assert_eq!(
+                row,
+                &[WHITE, WHITE, rgb(0x00ff00), rgb(0x00ff00), WHITE, WHITE]
+            );
+        }
     }
     #[test]
     fn blit_clip_flip_and_layer_order() {
@@ -485,7 +522,9 @@ mod tests {
         });
         assert_eq!(&canvas.pixels()[..3], &[WHITE, WHITE, 0]);
         assert_eq!(canvas.pixels()[10], rgba(170, 0, 85, 192));
-        assert_eq!(canvas.pixels()[23], WHITE);
+        assert!(canvas.pixels()[20..]
+            .iter()
+            .any(|p| (1..255).contains(&(p >> 24))));
     }
 }
 

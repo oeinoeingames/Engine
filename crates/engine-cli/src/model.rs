@@ -13,7 +13,10 @@ use engine::{
     },
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Args)]
 pub(crate) struct Arguments {
@@ -26,7 +29,7 @@ pub(crate) struct Arguments {
     #[arg(long, value_name = "FILE.rmodel")]
     out: Option<PathBuf>,
     /// Use the smaller Switch texture limit.
-    #[arg(long,value_parser=["macos","switch"],default_value="macos")]
+    #[arg(long, value_parser = ["macos", "windows", "switch"], default_value = crate::DESKTOP_TARGET)]
     target: String,
     /// Equirectangular HDR, EXR, JPEG or PNG lighting image.
     #[arg(long)]
@@ -51,7 +54,7 @@ pub(crate) struct Arguments {
     /// Write a preview PNG.
     #[arg(long)]
     capture: Option<PathBuf>,
-    /// Interactive Metal preview. D/K orbit, F/J cycle clips, space pauses.
+    /// Interactive model preview. D/K orbit, F/J cycle clips, space pauses.
     #[arg(long,conflicts_with_all=["offscreen","capture","hdr_capture"])]
     play: bool,
     #[arg(long)]
@@ -105,32 +108,14 @@ pub(crate) fn run(mut args: Arguments) -> Result<Value> {
             .unwrap_or_else(|| path.parent().unwrap())
             .canonicalize()?;
         let limit = if args.target == "switch" { 1024 } else { 2048 };
-        let model = model_source::load(&root, &path, limit)?;
-        let (data, atlas, warnings) = model.cook(false)?;
-        let info = serde_json::to_vec(&model_source::describe(&data, atlas.as_ref(), &warnings))?;
-        let mesh = data.encode().map_err(anyhow::Error::msg)?;
-        let mut parts = vec![
-            Asset::data("model", Kind::Mesh, &mesh),
-            Asset::data("model-info", Kind::Json, &info),
-        ];
-        if let Some(a) = &atlas {
-            for (name, bytes) in [("albedo", &a.color), ("normal", &a.normal), ("aux", &a.aux)] {
-                parts.push(Asset {
-                    id: id(name),
-                    kind: Kind::Texture,
-                    width: a.width,
-                    height: a.height,
-                    level: 0,
-                    bytes,
-                });
-            }
-        }
-        let env;
-        if let Some(file) = &args.environment {
-            env = environment::load(file, 128, args.intensity, args.yaw)?.encode();
-            parts.push(Asset::data("environment", Kind::Data, &env));
-        }
-        encode(&mut parts).map_err(|e| anyhow::anyhow!("model packaging failed ({e:?})"))?
+        let environment = args
+            .environment
+            .as_deref()
+            .map(|file| {
+                environment::load(file, 128, args.intensity, args.yaw).map(|env| env.encode())
+            })
+            .transpose()?;
+        cook(&root, &path, limit, environment.as_deref())?
     };
     let asset = ModelAsset::decode(&bytes).map_err(anyhow::Error::msg)?;
     let pack = Pack::open(&bytes).map_err(|_| anyhow::anyhow!("invalid model package"))?;
@@ -187,7 +172,7 @@ pub(crate) fn run(mut args: Arguments) -> Result<Value> {
             import::write_png(png, 960, 720, pixels)?;
         }
     } else {
-        #[cfg(all(feature = "host", target_os = "macos"))]
+        #[cfg(all(feature = "host", any(target_os = "macos", windows)))]
         {
             let paths = display::Paths::new(args.capture.as_deref(), &args.display)?;
             let options = engine::host::Options {
@@ -201,10 +186,10 @@ pub(crate) fn run(mut args: Arguments) -> Result<Value> {
             use engine::audio::{Mixer, Profile};
             let (_control, mut audio) = Mixer::new(Profile::Basic).split();
             let stats = engine::host::run(&mut preview, &mut audio, options)
-                .map_err(|n| anyhow::anyhow!("Metal model viewer failed ({n})"))?;
+                .map_err(|n| anyhow::anyhow!("native model viewer failed ({n})"))?;
             display = display::Paths::stats(&stats);
         }
-        #[cfg(not(all(feature = "host", target_os = "macos")))]
+        #[cfg(not(all(feature = "host", any(target_os = "macos", windows))))]
         anyhow::bail!("use --capture for a headless preview on this host");
     }
     if let Some(out) = &args.out {
@@ -228,6 +213,38 @@ pub(crate) fn run(mut args: Arguments) -> Result<Value> {
         "view":args.display.view,"submitted_triangles":preview.frame.vertex_count/3,"hdr_capture":args.display.hdr_capture}),
     )
 }
+pub(crate) fn cook(
+    root: &Path,
+    path: &Path,
+    limit: u32,
+    environment: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let model = model_source::load(root, path, limit)?;
+    let (data, atlas, warnings) = model.cook(false)?;
+    let info = serde_json::to_vec(&model_source::describe(&data, atlas.as_ref(), &warnings))?;
+    let mesh = data.encode().map_err(anyhow::Error::msg)?;
+    let mut parts = vec![
+        Asset::data("model", Kind::Mesh, &mesh),
+        Asset::data("model-info", Kind::Json, &info),
+    ];
+    if let Some(a) = &atlas {
+        for (name, bytes) in [("albedo", &a.color), ("normal", &a.normal), ("aux", &a.aux)] {
+            parts.push(Asset {
+                id: id(name),
+                kind: Kind::Texture,
+                width: a.width,
+                height: a.height,
+                level: 0,
+                bytes,
+            });
+        }
+    }
+    if let Some(bytes) = environment {
+        parts.push(Asset::data("environment", Kind::Data, bytes));
+    }
+    encode(&mut parts).map_err(|e| anyhow::anyhow!("model packaging failed ({e:?})"))
+}
+
 struct Preview {
     builder: SceneBuilder,
     frame: EngineScene,

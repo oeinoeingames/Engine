@@ -29,7 +29,7 @@ Rust game   ── Rust SDK (World, Input, Assets, AudioClock)
 |---|---|---|---|
 | macOS MVP | AppKit | Metal | Core Audio |
 | Switch | devkitA64 + libnx | deko3d | libnx audout |
-| Windows | Win32 | D3D12 | WASAPI |
+| Windows | Win32 / XInput | Vulkan / Direct3D 12 (wgpu) | WASAPI |
 | 자동화 | 가상 입력과 시계 | Null 또는 실제 GPU의 오프스크린 타깃 | 샘플 버퍼 출력 |
 
 ## 2. Switch 빌드 가능성부터 확인
@@ -120,7 +120,7 @@ engine build --target switch
 
 ### 프레임과 오디오
 
-Rust SDK가 게임 상태, 자원 수명, 예산과 재생 검사를 맡는다. Zig는 2D 그리기와 샘플 믹싱을 실행한다. C ABI 6에서 Mac의 AppKit·Metal·Core Audio와 Switch의 libnx·deko3d·audout을 연결한다. 일반 게임은 60Hz, 오디오와 시각 입력은 48kHz를 기준으로 진행한다. 호스트가 프레임을 제출하지 않는 중간 업데이트에도 입력과 오디오는 계속 진행한다. 이때의 비용은 다음 제출 표본에 합친다.
+Rust SDK가 게임 상태, 자원 수명, 예산과 재생 검사를 맡는다. Zig는 2D 그리기와 샘플 믹싱을 실행한다. C ABI 7에서 Mac의 AppKit·Metal·Core Audio와 Switch의 libnx·deko3d·audout을 연결한다. 일반 게임은 60Hz, 오디오와 시각 입력은 48kHz를 기준으로 진행한다. 호스트가 프레임을 제출하지 않는 중간 업데이트에도 입력과 오디오는 계속 진행한다. 이때의 비용은 다음 제출 표본에 합친다.
 
 커다란 메모리 풀을 시작할 때 일괄 할당하지 않는다. Switch 검증 기본 상한은 2,048MiB이며 실제 게임은 가용 힙의 제약도 받는다. Mac은 물리 RAM의 절반과 8GiB 중 작은 값을 기본 예산으로 삼고 명시한 예산을 우선한다. 3/16의 여유분을 두고, 필요한 데이터부터 읽어 캐시에 둔다. 메모리 경고는 캐시 목표를 절반으로 줄이고 심각한 압박은 캐시 목표를 0으로 만든다. 여유가 5회 연속 확인되면 점진적으로 늘린다.
 
@@ -140,4 +140,4 @@ Rust SDK가 게임 상태, 자원 수명, 예산과 재생 검사를 맡는다. 
 
 헤드리스 입력 기록, 오프스크린 픽셀·PCM 비교, 네이티브 장치 측정의 범위는 [검증 기록](docs/verification.md)에 구분했다. [프로파일러](docs/profiling.md)는 제출 프레임별 CPU·GPU·오디오와 메모리 표본, 명명한 코드 구간, 선택한 한 프레임의 초기화된 버퍼를 연결한다. 통합 측정과 패스 분할 측정은 서로 다른 실행 조건이다.
 
-Switch 홈브루 산출물과 테스트 호스트를 통해 코드·데이터 경로를 확인했다. 실기의 성능 및 입출력 목표는 접속 가능한 콘솔에서 판정해야 한다. Windows 네이티브 호스트는 M4 범위다.
+Switch 홈브루 산출물과 테스트 호스트를 통해 코드·데이터 경로를 확인했다. 실기의 성능 및 입출력 목표는 접속 가능한 콘솔에서 판정해야 한다. Windows 호스트는 Win32, WASAPI와 wgpu를 연결해 Vulkan과 Direct3D 12를 제공한다. Windows 10 콘솔에서 두 그래픽 백엔드와 WASAPI 출력 스트림을 확인했다. [검증 기록](docs/verification.md#windows)

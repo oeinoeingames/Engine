@@ -1,0 +1,10 @@
+{
+  "water": 0,
+  "grass": 1,
+  "moss": 2,
+  "path": 3,
+  "stone": 4,
+  "flower": 5,
+  "reeds": 6,
+  "rubble": 7
+}

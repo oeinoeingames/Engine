@@ -8,6 +8,7 @@ use engine::scene::{EngineScene, Stage, StageQuality};
 use engine::{
     graphics::{alpha, fit_text, rgb, text_width, Canvas, DrawList, Rect, Texture},
     host::Picture,
+    progress::RenderResolution,
 };
 
 // HUD labels interpolate bounded game counters and short button names.
@@ -44,6 +45,15 @@ const BACK: &str = if cfg!(target_os = "none") { "B" } else { "ESC" };
 const LANE: [u32; 4] = [TEAL, rgb(0xff637d), rgb(0xff637d), TEAL];
 const MUTED: u32 = rgb(0xb1aacd);
 const BOARD: u32 = rgb(0x12112b);
+
+pub(crate) enum RenderSettings {
+    Hidden,
+    Available,
+    Editing {
+        preset: RenderResolution,
+        write_failed: bool,
+    },
+}
 
 // Only inactive resources participate in eviction. Commands never retain borrowed
 // textures from a previous frame, so scene transitions are safe eviction points.
@@ -93,7 +103,7 @@ impl<'a> View<'a> {
             required,
             next_poll: 0,
             over_limit: false,
-            frame: Canvas::new(W as u32, H as u32).unwrap(),
+            frame: Canvas::scaled(W as u32, H as u32, 2).unwrap(),
             sky: None,
             background,
             car: coupe(),
@@ -190,6 +200,7 @@ impl<'a> View<'a> {
         &mut self,
         sim: &Simulation,
         hide_ui: bool,
+        settings: RenderSettings,
         mut detail: Option<&mut engine::diagnostics::Detail>,
     ) {
         use engine::diagnostics::Timer;
@@ -274,7 +285,13 @@ impl<'a> View<'a> {
                 Screen::Playing | Screen::Paused => highway(d, sim, stage),
                 Screen::Results => results(d, sim),
             }
-            if s.screen == Screen::Paused {
+            if let RenderSettings::Editing {
+                preset,
+                write_failed,
+            } = settings
+            {
+                render_settings(d, preset, write_failed);
+            } else if s.screen == Screen::Paused {
                 d.fill(0, 0, W, H, alpha(INK, 205));
                 centered(d, 320, 143, 5, "PAUSED", CREAM);
                 centered(
@@ -285,6 +302,11 @@ impl<'a> View<'a> {
                     &hud!("{PAUSE}  RESUME     {BACK}  LEAVE"),
                     TEAL,
                 );
+                if matches!(settings, RenderSettings::Available) {
+                    centered(d, 320, 231, 2, "K / Y   SETTINGS", CREAM);
+                }
+            } else if s.screen == Screen::Title && matches!(settings, RenderSettings::Available) {
+                d.text(40, 303, 2, "K / Y   SETTINGS", TEAL);
             }
         });
         if let Some(d) = detail {
@@ -295,6 +317,26 @@ impl<'a> View<'a> {
 }
 fn centered(d: &mut DrawList<'_, '_>, x: i32, y: i32, size: i32, text: &str, c: u32) {
     d.text(x - text_width(text, size) / 2, y, size, text, c);
+}
+fn render_settings(d: &mut DrawList<'_, '_>, preset: RenderResolution, write_failed: bool) {
+    let (width, height) = preset.dimensions();
+    d.fill(0, 0, W, H, alpha(INK, 225));
+    d.fill(60, 70, 520, 220, BOARD);
+    centered(d, 320, 97, 4, "SETTINGS", CREAM);
+    centered(d, 320, 143, 2, "RENDER RESOLUTION", TEAL);
+    centered(d, 320, 171, 3, &hud!("<  {width} X {height}  >"), GOLD);
+    centered(d, 320, 212, 2, "D / X  LOWER      K / Y  HIGHER", CREAM);
+    centered(
+        d,
+        320,
+        237,
+        2,
+        "RETURN / START  APPLY    ESC / VIEW  BACK",
+        CREAM,
+    );
+    if write_failed {
+        centered(d, 320, 266, 2, "COULD NOT SAVE SETTINGS", PINK);
+    }
 }
 fn animate<'a>(d: &mut DrawList<'_, 'a>, sprite: Texture<'a>, time: u64) {
     let tick = (time / 800) as i32;
@@ -325,7 +367,7 @@ fn tag(d: &mut DrawList<'_, '_>, x: i32, y: i32, label: &str, color: u32) {
     d.text(x + 15, y, 1, label, color);
 }
 fn prompt(d: &mut DrawList<'_, '_>, x: i32, y: i32, t: u64, label: &str) {
-    let w = label.len() as i32 * 12 + 42;
+    let w = text_width(label, 2) + 42;
     d.fill(x + 3, y + 4, w, 27, INK);
     d.fill(x, y, w, 27, GOLD);
     d.text(x + 10, y + 7, 2, label, INK);
@@ -395,7 +437,7 @@ fn footer(d: &mut DrawList<'_, '_>, stage: bool, wall: bool) {
     } else {
         hud!("{PAUSE}   /   PAUSE")
     };
-    d.text(W - 23 - help.len() as i32 * 6, 343, 1, &help, MUTED);
+    d.text(W - 23 - text_width(&help, 1), 343, 1, &help, MUTED);
 }
 fn select(d: &mut DrawList<'_, '_>, sim: &Simulation) {
     let s = sim.state;

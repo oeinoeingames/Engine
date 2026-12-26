@@ -1,0 +1,23 @@
+[package]
+name = "prism-vault"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[package.metadata.relay]
+title = "Prism Vault"
+only_2d = false
+test_trace = "replays/restore-the-vault.json"
+level_index = "project.levels.json"
+test_storage = true
+
+[dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["3d", "host"] }
+libm = "0.2"
+serde = { version = "1", default-features = false, features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }

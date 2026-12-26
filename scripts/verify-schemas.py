@@ -22,7 +22,9 @@ def check(proof):
         "project": [EXAMPLES/name/"engine.toml" for name in ("night-relay", "orrery")],
         "chart": [EXAMPLES/"night-relay/assets/chart.json", EXAMPLES/"orrery/assets/notes.json"],
         "sdk-replay": sorted(EXAMPLES/name/"replays"/trace for name, trace in [
-            ("lan-rooms", "rooms.json"), ("observatory", "transit.json"), ("signal-run", "basic.json")
+            ("alpine", "aa.json"), ("alpine", "lake.json"), ("ui-gallery", "menu.json"),
+            ("lan-rooms", "rooms.json"), ("observatory", "transit.json"), ("signal-run", "basic.json"),
+            ("lantern-trail", "journey.json"), ("prism-vault", "restore-the-vault.json"),
         ]),
         "replay": sorted((EXAMPLES/"night-relay/replays").glob("*.json")),
         "profile": [],
