@@ -31,7 +31,8 @@ impl FixedClock {
         }
     }
 }
-/// Small deterministic stream for game logic, independent of frame presentation.
+/// The original stream, kept so existing art and replays do not change.
+/// New code should use [`crate::random::Rng`], which has ranges without modulo bias.
 #[derive(Clone)]
 pub struct Rng(u64);
 impl Rng {

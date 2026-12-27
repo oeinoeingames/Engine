@@ -984,23 +984,6 @@ mod native {
     }
 }
 
-/// A fresh seed for a live game. Replays keep using the seed they recorded.
-/// Unlike `std::process::id`, this is also available in a browser.
-#[cfg(any(feature = "std", all(feature = "host", target_family = "wasm")))]
-pub fn random_seed() -> u64 {
-    #[cfg(all(feature = "host", target_family = "wasm"))]
-    {
-        crate::web::random_seed()
-    }
-    #[cfg(not(all(feature = "host", target_family = "wasm")))]
-    {
-        use std::hash::{BuildHasher, Hasher};
-        std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish()
-    }
-}
-
 /// Use newlib allocation and a libnx-compatible entry in a freestanding Rust game.
 /// The entry function must return Result<(), i32> with a nonzero error code.
 #[macro_export]

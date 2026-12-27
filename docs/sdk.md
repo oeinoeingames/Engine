@@ -119,6 +119,28 @@ SDK 리플레이의 버전 1은 기존 버튼 이름과 `down` 값을 사용한�
 2. 게임이 시작되기 전에 `app.start_action_recording()`을 호출한다. 실행이 끝나면 `testing::write_action_recording(path, seed, &mut app)`으로 파일을 저장한다. 틱별 관찰값을 추가하려면 `Trace::from_recording`에 `checks`를 전달한다.
 3. 같은 초기 설정과 체크포인트로 `./engine replay <파일> --project <폴더> --json`을 실행해 `state`, `checks`, `passed`를 확인한다.
 
+## 난수
+
+`engine::random::Rng`는 시드가 같으면 모든 플랫폼에서 같은 결과를 낸다. `rng.next_u64() % n`은 작은 수가 조금 더 자주 나오므로 쓰지 않는다. `range`, `below`, `pick`, `weighted`, `shuffle`은 남는 값을 버리고 다시 뽑아 이 치우침(modulo bias)을 없앤다.
+
+```rust
+use engine::random::Rng;
+
+let mut rng = Rng::new(42);
+let dice = rng.range(1..=6);
+let angle = rng.range_f32(0.0, 6.28);
+let critical = rng.chance(0.15);
+let enemy = rng.pick(&["slime", "bat"]);
+let loot = rng.weighted(&[70, 25, 5]); // 70%, 25%, 5%
+let mut deck = [1, 2, 3, 4];
+rng.shuffle(&mut deck);
+```
+
+- 게임을 시작할 때 `engine::random::seed()`로 시드를 한 번 만들고, 리플레이에서는 기록된 시드를 쓴다.
+- 화면 효과에는 `rng.fork()`로 나눈 난수를 쓴다. 효과를 바꿔도 게임 규칙의 난수가 달라지지 않는다.
+- `rng.state()`를 저장하고 `Rng::new(state)`로 불러오면 이어서 뽑는다.
+- 빈 범위를 주면 패닉한다. 비밀번호나 토큰처럼 예측되면 안 되는 값에는 쓰지 않는다.
+
 ## 숫자 키패드 입력
 
 Windows와 macOS에서 `Game::cursor()`를 구현하면 활성 게임 창의 커서를 선택할 수 있다. `Application`을 직접 구현하는 경우에는 `Application::cursor()`를 사용한다. 기본값은 `Cursor::Arrow`이며 `Hand`, `IBeam`, `Crosshair`, `ResizeHorizontal`, `ResizeVertical`, `Hidden`을 선택할 수 있다. [UI Gallery](../examples/ui-gallery/src/lib.rs)는 `Ui::hovered()`로 버튼 위에 손 모양을 표시한다.

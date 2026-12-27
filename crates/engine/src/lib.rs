@@ -21,6 +21,7 @@ pub mod model_asset;
 #[cfg(any(feature = "std", target_os = "none"))]
 pub mod net;
 pub mod progress;
+pub mod random;
 pub mod runtime;
 #[cfg(feature = "3d")]
 pub mod spatial;

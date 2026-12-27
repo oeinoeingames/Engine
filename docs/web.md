@@ -48,7 +48,7 @@ rustup target add wasm32-unknown-unknown
 ## 게임 코드에서 주의할 점
 
 - `host::run`은 돌아오지 않는다. 브라우저의 이벤트 루프로 제어를 넘기므로 그 뒤의 코드와 `Drop`은 실행되지 않는다. 저장은 게임 안에서 끝낸다.
-- `std::process::id()`, `std::time::Instant`, `SystemTime`, 스레드와 파일은 브라우저에서 패닉하거나 오류를 낸다. 시드는 `engine::host::random_seed()`로 받는다.
+- `std::process::id()`, `std::time::Instant`, `SystemTime`, 스레드와 파일은 브라우저에서 패닉하거나 오류를 낸다. 시드는 `engine::random::seed()`로 받는다.
 - 플랫폼 조건에는 `target_family = "wasm"`을 쓴다. 예: `#[cfg(any(target_os = "macos", windows, target_family = "wasm"))]`
 - UDP 소켓이 없어 LAN 방 찾기와 접속은 `Error::Io`를 돌려준다.
 - 패닉 메시지는 콘솔과 `onError`, `onExit`에 전달된다.

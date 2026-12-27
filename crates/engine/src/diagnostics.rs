@@ -23,7 +23,7 @@ pub struct Timer {
     start: Option<u64>,
 }
 #[cfg(all(not(feature = "std"), target_os = "none"))]
-fn ticks() -> u64 {
+pub(crate) fn ticks() -> u64 {
     unsafe extern "C" {
         fn engine_ticks_ns() -> u64;
     }
