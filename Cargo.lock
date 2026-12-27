@@ -386,6 +386,7 @@ dependencies = [
  "base64",
  "clap",
  "engine",
+ "flate2",
  "game",
  "gltf",
  "half",
@@ -1545,6 +1546,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-player"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "game",
+ "serde_json",
 ]
 
 [[package]]

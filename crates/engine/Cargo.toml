@@ -21,7 +21,7 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 audio = { path = "../audio",default-features = false }
 scene = { path = "../scene", optional = true }
 
-[target.'cfg(not(target_os = "none"))'.dependencies]
+[target.'cfg(not(any(target_os = "none", target_family = "wasm")))'.dependencies]
 socket2 = {version="0.6", optional=true,features=["all"]}
 
 [target.'cfg(windows)'.dependencies]

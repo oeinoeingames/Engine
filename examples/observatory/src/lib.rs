@@ -308,7 +308,12 @@ impl Game for Observatory {
         });
     }
 }
-#[cfg(any(target_os = "macos", windows, target_os = "none"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_family = "wasm",
+    target_os = "none"
+))]
 pub fn run() -> Result<(), i32> {
     let (mut game, mut audio) = create(false);
     engine::host::run(

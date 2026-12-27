@@ -1,10 +1,10 @@
 # Relay 게임 엔진 · Phase 3
 
-Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을 실행한다. macOS는 AppKit·Metal·Core Audio, Windows는 Win32·Vulkan/Direct3D 12·WASAPI, Nintendo Switch 홈브루는 devkitPro·libnx·deko3d·audout을 사용한다. 게임에 전달하는 입력의 단위는 48kHz 샘플이고 일반 게임의 시뮬레이션은 초당 60틱이다.
+Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을 실행한다. macOS는 AppKit·Metal·Core Audio, Windows는 Win32·Vulkan/Direct3D 12·WASAPI, Nintendo Switch 홈브루는 devkitPro·libnx·deko3d·audout, 웹은 WebAssembly·WebGL2·Web Audio를 사용한다. 게임에 전달하는 입력의 단위는 48kHz 샘플이고 일반 게임의 시뮬레이션은 초당 60틱이다.
 
 ![Blender에서 만든 모델과 애니메이션을 Metal로 출력한 Observatory](docs/preview/observatory.png)
 
-[LAN에서 방 열기](docs/network.md) · [Blender 모델과 애니메이션](docs/models.md) · [그래픽과 성능 분석](docs/profiling.md) · [게임 데이터 저장](docs/storage.md) · [Rust SDK](docs/sdk.md) · [Mac 앱 사용법](docs/macos.md) · [Windows 사용법](docs/windows.md)
+[LAN에서 방 열기](docs/network.md) · [Blender 모델과 애니메이션](docs/models.md) · [그래픽과 성능 분석](docs/profiling.md) · [게임 데이터 저장](docs/storage.md) · [Rust SDK](docs/sdk.md) · [Mac 앱 사용법](docs/macos.md) · [Windows 사용법](docs/windows.md) · [웹 빌드](docs/web.md)
 
 첫 게임 **Night Relay**에는 직접 만든 도시 배경과 36초 곡, 98개 노트가 들어 있다. 같은 채보를 이미지 전용 화면과 3D 조명 무대에서 플레이할 수 있다. **Signal Run**은 공개 Rust SDK만 사용하는 별도의 게임이다. **Latency Probe**는 버튼 입력에서 소리까지의 지연을 측정할 때 쓰는 도구다.
 
@@ -15,6 +15,7 @@ Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을
 | M2 Switch 2D | 실행용·측정용 NRO 구현. 실기 부팅, 60fps, 메모리 피크와 입출력 지연은 실측 대기 |
 | M3 3D | Metal·deko3d PBR, 그림자, 환경 반사, 스키닝과 셰이프 키, 벽 가림 음향. CPU·Metal 비교 및 Mac EDR 출력 경로 검사. Switch 화상과 30fps는 실측 대기 |
 | M4 Windows | Win32 입력과 WASAPI 오디오, Vulkan·Direct3D 12 그래픽, x64 ZIP 배포 |
+| 웹 | wasm과 canvas. HTML 파일 하나 또는 내 페이지에 붙이는 ES 모듈로 출력. Chromium에서 확인, Safari·Firefox는 미확인 |
 
 ## 호수와 반응형 UI 예제
 
@@ -62,6 +63,16 @@ Return을 두 번 누르면 타이틀과 곡 선택을 지나 플레이가 시�
 Mac과 Windows에서는 타이틀이나 일시정지 화면에서 K(패드 Y)를 눌러 **설정**을 연다. D/K(패드 X/Y)로 960×540부터 3840×2160까지 렌더링 해상도를 고르고, Return(패드 Start/Menu)으로 적용한다. Esc(패드 Back/View/Options)는 변경을 취소한다. 기본값은 1280×720이며, 해상도는 다음 실행에 유지된다. 게임 창 크기는 그대로 유지된다.
 
 벽에 따른 소리 차이는 `--audio spatial`에서 들을 수 있다. 렌더 모드와 오디오 프로필은 별도로 선택한다. `--only-2d` 패키지는 3D 전환을 끄고 3D 장면과 공간 음향 코드를 빌드에서 제외한다.
+
+## 웹으로 내보내기
+
+```sh
+rustup target add wasm32-unknown-unknown
+./engine build --project examples/prism-vault --target web      # dist/prism-vault.html
+./engine build --project examples/prism-vault --target web-lib  # dist/prism-vault-web/
+```
+
+`web`은 바로 열리는 HTML 파일 하나, `web-lib`은 직접 만든 페이지에 붙이는 `.wasm`과 `relay.js`를 만든다. 사용법과 제약은 [웹 안내](docs/web.md)에 있다.
 
 ## Windows에서 시작하기
 

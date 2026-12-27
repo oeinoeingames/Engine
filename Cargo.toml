@@ -6,6 +6,7 @@ members = [
     "crates/game",
     "crates/scene",
     "crates/audio",
+    "crates/web-player",
     "examples/signal-run",
     "examples/latency-probe",
     "examples/lan-rooms",

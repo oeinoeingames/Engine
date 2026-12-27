@@ -21,7 +21,7 @@ pub(crate) fn execute(cmd: &mut Command) -> Result<()> {
 
 /// Cargo separates encoded flags with ASCII unit separators. This also works
 /// for SDK and project directories containing spaces, unlike plain RUSTFLAGS.
-fn bundle_compiler(root: &Path, dir: &Path, target: Target) -> Result<Command> {
+pub(crate) fn bundle_compiler(root: &Path, dir: &Path, target: Target) -> Result<Command> {
     use std::env;
     let mut flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_else(|_| {
         env::var("RUSTFLAGS")
@@ -48,11 +48,22 @@ fn bundle_compiler(root: &Path, dir: &Path, target: Target) -> Result<Command> {
     if game != root {
         remap(&game, "/build/game");
     }
-    if target == Target::Windows {
+    let platform: &[&str] = match target {
+        Target::Windows => &["-Ctarget-feature=+crt-static"],
+        // The page calls game callbacks through the exported function table.
+        Target::Web | Target::WebLib => &[
+            "-Ctarget-feature=+simd128",
+            "-Clink-arg=--export-table",
+            "-Clink-arg=-zstack-size=8388608",
+            "-Cstrip=symbols",
+        ],
+        _ => &[],
+    };
+    for flag in platform {
         if !flags.is_empty() {
             flags.push('\x1f');
         }
-        flags.push_str("-Ctarget-feature=+crt-static");
+        flags.push_str(flag);
     }
     let mut cmd = Command::new("cargo");
     cmd.current_dir(game)
@@ -359,6 +370,25 @@ pub fn build(target: Target, out: &Path, bytes: &[u8], flat: bool, check: bool) 
             )?;
             (artifact, None)
         }
+        Target::Web | Target::WebLib => {
+            let build = root.join("target/bundles");
+            let mut cargo = crate::web::compiler(&root, &root, "build", &build)?;
+            cargo.args(["--locked", "-p", "web-player"]);
+            if flat {
+                cargo.arg("--no-default-features");
+            }
+            execute(&mut cargo)?;
+            let title = &content.config.title;
+            let artifact = crate::web::package(
+                target,
+                &out,
+                &crate::web::module(&build, "web-player"),
+                Some(bytes),
+                &desktop_title(title),
+                title,
+            )?;
+            (artifact, None)
+        }
         Target::Switch | Target::Pak => {
             let pak = out.join("game.pak");
             fs::write(&pak, bytes)?;
@@ -463,6 +493,15 @@ pub fn rust_game(dir: &Path, target: Target, out: &Path) -> Result<Value> {
                 None,
                 name,
             )?
+        }
+        Target::Web | Target::WebLib => {
+            execute(
+                crate::web::compiler(&root, dir, "build", &build)?
+                    .args(["--bin", name, "--manifest-path"])
+                    .arg(&manifest),
+            )?;
+            let wasm = crate::web::module(&build, name);
+            crate::web::package(target, &out, &wasm, None, name, title)?
         }
         Target::Switch => {
             execute(

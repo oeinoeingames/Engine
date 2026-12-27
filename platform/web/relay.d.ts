@@ -1,0 +1,30 @@
+/** Bytes that may arrive later, or a URL to fetch. */
+type Source = string | URL | Response | ArrayBuffer | Uint8Array;
+
+export interface StartOptions {
+  /** The game draws here. Its CSS size decides the resolution. */
+  canvas: HTMLCanvasElement;
+  wasm: Source | WebAssembly.Module | Promise<Source | WebAssembly.Module>;
+  /** game.pak, needed only by engine.toml rhythm projects. */
+  pack?: Source | Promise<Source>;
+  /** Where saves go. Defaults to localStorage. */
+  storage?: Pick<Storage, "getItem" | "setItem">;
+  /** Called once when the game ends, with null after a normal exit. */
+  onExit?(error: Error | null): void;
+  /** Called when the running game fails. Defaults to console.error. */
+  onError?(error: Error): void;
+}
+
+export interface Game {
+  readonly canvas: HTMLCanvasElement;
+  readonly running: boolean;
+  readonly stats: { frames: number; audioFrames: number; underruns: number; inputDrops: number };
+  /** Same as leaving the window on desktop: silent and frozen until resume(). */
+  pause(): void;
+  resume(): void;
+  /** Ask the game to quit and release the canvas, audio and listeners. */
+  stop(): void;
+}
+
+/** Browsers keep audio muted until the user clicks or presses a key on the page. */
+export function start(options: StartOptions): Promise<Game>;

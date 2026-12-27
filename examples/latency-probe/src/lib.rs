@@ -102,7 +102,12 @@ impl Application for Probe {
         Picture::overlay(self.surface.texture())
     }
 }
-#[cfg(any(target_os = "macos", windows, target_os = "none"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_family = "wasm",
+    target_os = "none"
+))]
 pub fn run() -> Result<(), i32> {
     let (mut app, mut renderer) = create();
     let options = engine::host::Options {

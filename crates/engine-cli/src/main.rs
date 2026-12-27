@@ -19,6 +19,7 @@ mod project;
 mod runner;
 mod rust_game;
 mod storage;
+mod web;
 
 use anyhow::{ensure, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -34,7 +35,7 @@ use std::{
 #[command(
     name = "engine",
     version,
-    about = "Build, play and verify a shared macOS / Windows / Switch game"
+    about = "Build, play and verify a shared macOS / Windows / Switch / web game"
 )]
 struct Cli {
     /// Project directory containing engine.toml or an SDK Cargo.toml.
@@ -107,6 +108,10 @@ enum Target {
     Macos,
     Windows,
     Switch,
+    /// One HTML file that opens directly in a browser.
+    Web,
+    /// A .wasm file and an ES module for a canvas in your own page.
+    WebLib,
     Pak,
 }
 const DESKTOP_TARGET: &str = if cfg!(windows) { "windows" } else { "macos" };
@@ -190,7 +195,7 @@ enum Cmd {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
-    /// Produce a .pak, Mac application, Windows ZIP or devkitPro NRO.
+    /// Produce a .pak, Mac application, Windows ZIP, devkitPro NRO, HTML page or web module.
     Build {
         #[arg(long, value_enum)]
         target: Target,

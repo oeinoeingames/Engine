@@ -9,7 +9,7 @@ fn main() -> std::process::ExitCode {
             runtime.game.observation()
         });
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
     match prism_vault::run_native(std::env::args_os().skip(1)) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(error) => eprintln!("{error}"),

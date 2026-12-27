@@ -326,7 +326,7 @@ pub fn create(
 }
 
 fn trail_density(resolution: RenderResolution) -> i32 {
-    if !cfg!(any(target_os = "macos", windows)) {
+    if !cfg!(any(target_os = "macos", windows, target_family = "wasm")) {
         return 3;
     }
     match resolution {
@@ -604,7 +604,7 @@ impl Game for LanternTrail {
     }
 
     fn render_resolution(&self) -> Option<(u32, u32)> {
-        cfg!(any(target_os = "macos", windows))
+        cfg!(any(target_os = "macos", windows, target_family = "wasm"))
             .then(|| self.menu.settings.render_resolution.dimensions())
     }
 

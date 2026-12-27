@@ -29,6 +29,8 @@ pub mod storage;
 pub mod testing;
 pub mod time;
 pub mod ui;
+#[cfg(all(feature = "host", target_family = "wasm"))]
+mod web;
 #[cfg(all(windows, feature = "host"))]
 mod windows_gpu;
 #[cfg(all(windows, feature = "host", feature = "3d"))]

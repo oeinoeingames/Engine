@@ -4,9 +4,9 @@ extern crate alloc;
 
 mod bindings;
 mod content;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
 mod native;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
 pub use native::run_native;
 mod view;
 
@@ -137,7 +137,7 @@ pub struct PrismVault {
     scene: SceneBuilder,
     frame: EngineScene,
     zones: Zones,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
     native_replay: Option<native::Replay>,
 }
 
@@ -389,7 +389,7 @@ impl PrismVault {
 
 impl Game for PrismVault {
     fn tick(&mut self, _: &mut World, time: Tick<'_>, audio: &mut AudioControl) -> Flow {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         if self
             .native_replay
             .as_ref()
@@ -421,7 +421,7 @@ impl Game for PrismVault {
         if started_playing && self.menu.screen() == Screen::Playing {
             self.walk(time, audio);
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         self.check_native_replay(time.index);
         Flow::Present
     }
@@ -431,7 +431,7 @@ impl Game for PrismVault {
     }
 
     fn render_resolution(&self) -> Option<(u32, u32)> {
-        cfg!(any(target_os = "macos", windows))
+        cfg!(any(target_os = "macos", windows, target_family = "wasm"))
             .then(|| self.menu.settings.render_resolution.dimensions())
     }
 
@@ -569,7 +569,7 @@ fn create(headless: bool, replay: bool) -> (Runtime<PrismVault>, AudioRenderer) 
         scene: SceneBuilder::with_capacity(if headless { 0 } else { 32_000 }),
         frame: EngineScene::default(),
         zones: Zones::new(0),
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         native_replay: None,
     };
     game.switch_progress(None);
@@ -643,7 +643,12 @@ impl PrismVault {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "none"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_family = "wasm",
+    target_os = "none"
+))]
 pub fn run() -> Result<(), i32> {
     let (mut game, mut audio) = create(false, false);
     engine::host::run(

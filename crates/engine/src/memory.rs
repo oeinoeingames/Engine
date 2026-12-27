@@ -86,7 +86,7 @@ impl Budget {
         Self::new(if physical == 0 {
             SWITCH_TEST_LIMIT
         } else {
-            (physical / 2).min(8192 * MIB)
+            (physical / 2).min(MIB.saturating_mul(8192))
         })
     }
     pub fn usable(&self) -> usize {

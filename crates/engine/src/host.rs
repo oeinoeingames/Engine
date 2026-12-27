@@ -439,7 +439,7 @@ pub enum Flow {
     Stop,
     Error,
 }
-/// Native cursor displayed over the focused game window on macOS and Windows.
+/// Native cursor displayed over the focused game window on macOS, Windows and the web.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
@@ -480,7 +480,7 @@ pub trait Application {
     fn pointer_captured(&self) -> bool {
         true
     }
-    /// Set the internal render extent of a live macOS or Windows window.
+    /// Set the internal render extent of a live macOS, Windows or browser game.
     /// `None` keeps the host default. Supported sizes are 960×540, 1280×720,
     /// 1920×1080, 2560×1440, and 3840×2160. The host fits the image to the
     /// window, and virtual captures and inactive device tests use their own extent.
@@ -625,7 +625,10 @@ pub struct Stats {
 }
 
 #[cfg(any(
-    all(feature = "host", any(target_os = "macos", windows)),
+    all(
+        feature = "host",
+        any(target_os = "macos", windows, target_family = "wasm")
+    ),
     target_os = "none"
 ))]
 pub use native::{run, run_profiled};
@@ -636,7 +639,10 @@ pub fn windows_backend() -> Option<&'static str> {
     crate::windows_gpu::active_backend()
 }
 #[cfg(any(
-    all(feature = "host", any(target_os = "macos", windows)),
+    all(
+        feature = "host",
+        any(target_os = "macos", windows, target_family = "wasm")
+    ),
     target_os = "none"
 ))]
 mod native {
@@ -655,12 +661,20 @@ mod native {
     #[cfg(not(feature = "3d"))]
     #[repr(C)]
     struct EngineScene {
+        #[cfg(not(target_family = "wasm"))]
         empty: [u64; 34],
+        #[cfg(target_family = "wasm")]
+        empty: [u32; 67],
     }
     #[cfg(not(feature = "3d"))]
     impl Default for EngineScene {
         fn default() -> Self {
-            Self { empty: [0; 34] }
+            Self {
+                #[cfg(not(target_family = "wasm"))]
+                empty: [0; 34],
+                #[cfg(target_family = "wasm")]
+                empty: [0; 67],
+            }
         }
     }
 
@@ -717,19 +731,42 @@ mod native {
         env_yaw: f32,
     }
     const _: () = {
-        assert!(size_of::<Frame>() == 376);
         assert!(size_of::<Input>() == 16);
-        assert!(size_of::<RawOptions>() == 96);
-        assert!(size_of::<RawApp>() == 40);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert!(size_of::<Frame>() == 376);
+            assert!(size_of::<RawOptions>() == 96);
+            assert!(size_of::<RawApp>() == 40);
+        }
+        // platform/web/host.js reads these offsets.
+        #[cfg(target_family = "wasm")]
+        {
+            use core::mem::offset_of;
+            assert!(size_of::<EngineScene>() == 268);
+            assert!(size_of::<Frame>() == 352);
+            assert!(offset_of!(Frame, scene) == 12);
+            assert!(offset_of!(Frame, surface_color) == 296);
+            assert!(offset_of!(Frame, surface_key) == 312);
+            assert!(offset_of!(Frame, environment) == 324);
+            assert!(offset_of!(Frame, env_key) == 336);
+            assert!(offset_of!(Frame, env_yaw) == 348);
+            assert!(size_of::<RawOptions>() == 76);
+            assert!(offset_of!(RawOptions, debug_view) == 40);
+            assert!(offset_of!(RawOptions, exposure_ev) == 48);
+            assert!(offset_of!(RawOptions, ui) == 68);
+            assert!(size_of::<RawApp>() == 24);
+            assert!(offset_of!(RawApp, update) == 16);
+        }
         assert!(size_of::<Stats>() == 104);
         assert!(size_of::<FrameSample>() == 192);
     };
+    #[cfg_attr(target_family = "wasm", link(wasm_import_module = "env"))]
     unsafe extern "C" {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         fn engine_host_set_cursor(cursor: u32);
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         fn engine_host_set_pointer_captured(captured: u32);
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         fn engine_host_set_render_resolution(width: u32, height: u32);
 
         #[cfg(not(target_os = "macos"))]
@@ -777,7 +814,7 @@ mod native {
             Flow::Error => return -1,
             Flow::Present => {}
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
         // SAFETY: this callback runs synchronously on the native window's owner thread.
         unsafe {
             engine_host_set_cursor(app.cursor() as u32);
@@ -857,6 +894,10 @@ mod native {
         unsafe { &mut *ctx.cast::<AudioRenderer>() }.mix(output, t);
     }
     /// Run on the main thread. Both host callbacks are stopped before return.
+    ///
+    /// In a browser this call never returns on success. It hands the borrowed
+    /// game to the page's event loop, so code after it does not run and the
+    /// game's own destructors are skipped when the page stops it.
     pub fn run<A: Application>(
         game: &mut A,
         audio: &mut AudioRenderer,
@@ -940,6 +981,23 @@ mod native {
         } else {
             Err(result)
         }
+    }
+}
+
+/// A fresh seed for a live game. Replays keep using the seed they recorded.
+/// Unlike `std::process::id`, this is also available in a browser.
+#[cfg(any(feature = "std", all(feature = "host", target_family = "wasm")))]
+pub fn random_seed() -> u64 {
+    #[cfg(all(feature = "host", target_family = "wasm"))]
+    {
+        crate::web::random_seed()
+    }
+    #[cfg(not(all(feature = "host", target_family = "wasm")))]
+    {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
     }
 }
 

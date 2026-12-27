@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{TITLE}}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; }
+  #cover { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 24px;
+           padding: 24px; box-sizing: border-box; background: #0b0d12; color: #f2f3f5; text-align: center;
+           font: 16px/1.5 system-ui, sans-serif; }
+  #cover[hidden] { display: none; }
+  h1 { margin: 0; font-size: clamp(28px, 6vw, 52px); font-weight: 650; line-height: 1.15; text-wrap: balance; }
+  p { margin: 0; max-width: 60ch; color: #aeb4bf; white-space: pre-wrap; overflow-wrap: anywhere; }
+  p:empty { display: none; }
+  button { font: inherit; font-weight: 600; padding: 12px 32px; border: 0; border-radius: 8px;
+           background: #f2f3f5; color: #0b0d12; cursor: pointer; }
+  button:hover { background: #fff; }
+  button:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 3px; }
+  button:disabled { opacity: .5; cursor: default; }
+</style>
+<canvas id="game"></canvas>
+<main id="cover"><h1>{{TITLE}}</h1><p id="message" role="status"></p><button id="play" autofocus>시작</button></main>
+<script type="text/plain" id="font-license">{{LICENSE}}</script>
+<script type="application/octet-stream" id="wasm">{{WASM}}</script>
+<script type="application/octet-stream" id="pack">{{PACK}}</script>
+<script type="module">
+{{RELAY}}
+const [canvas, cover, message, play] = ['game', 'cover', 'message', 'play'].map(id => document.getElementById(id));
+// Assets are gzip in base64, so this one file also works from disk.
+async function unpack(id) {
+    const raw = atob(document.getElementById(id).textContent);
+    if (!raw) return null;
+    const data = Uint8Array.from(raw, c => c.charCodeAt(0));
+    return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+const show = (text, label) => {
+    message.textContent = text;
+    play.textContent = label;
+    play.disabled = false;
+    cover.hidden = false;
+    play.focus();
+};
+let assets, game;
+const load = () => assets ??= Promise.all([unpack('wasm').then(b => WebAssembly.compile(b)), unpack('pack')]);
+load().catch(() => {});
+play.onclick = async () => {
+    play.disabled = true;
+    message.textContent = '불러오는 중…';
+    try {
+        const [wasm, pack] = await load();
+        game = await start({
+            canvas, wasm, pack,
+            onExit: error => show(error ? `게임이 멈췄습니다.\n${error.message}` : '', '다시 시작'),
+        });
+        cover.hidden = true;
+    } catch (error) {
+        console.error(error);
+        show(`게임을 시작하지 못했습니다.\n${error.message}`, '다시 시도');
+    }
+};
+// Control+W closes a tab and cannot be intercepted, so ask first during play.
+addEventListener('beforeunload', event => { if (game?.running) event.preventDefault(); });
+</script>
+</html>

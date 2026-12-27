@@ -17,7 +17,7 @@ fn main() -> std::process::ExitCode {
             },
         );
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
     if ui_gallery::run().is_ok() {
         return std::process::ExitCode::SUCCESS;
     }

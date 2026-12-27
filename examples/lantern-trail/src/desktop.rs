@@ -58,6 +58,8 @@ impl Launch {
             let backend = host::windows_backend().unwrap_or("unknown");
             #[cfg(target_os = "macos")]
             let backend = "metal";
+            #[cfg(target_family = "wasm")]
+            let backend = "webgl2";
             let mut render_extents = Vec::new();
             for frame in samples.iter().take(stats.profile_count as usize) {
                 let extent = [frame.render_width, frame.render_height];

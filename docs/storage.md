@@ -38,6 +38,7 @@ fn run() -> Result<(), Error> {
 | macOS | `~/Library/Application Support/Relay/<이름>/data.0`, `data.1` |
 | devkitPro / libnx | `sdmc:/switch/relay/<이름>.0`, `<이름>.1` |
 | Windows의 Rust 저장소 | `%LOCALAPPDATA%/Relay/<이름>/` |
+| 웹 | `localStorage`의 `relay/<이름>/<번호>` |
 | 그 밖의 std 호스트 | `$XDG_DATA_HOME/Relay/<이름>/`, 기본값 `~/.local/share/Relay/<이름>/` |
 
 두 파일을 교대로 교체한다. `RELAYKV1` 헤더, 세대 번호, 각 키·값의 크기와 체크섬을 확인하고 유효한 최신 세대를 고른다. `generation()`은 세대 번호를, `recovered()`는 손상된 파일을 발견하고 다른 유효한 세대에서 연 경우를 알려 준다. 두 세대 모두 손상되면 `Error::Corrupt`를 반환한다. 복구할 때는 두 파일을 함께 보관한다. 체크섬은 쓰기 중단과 우발적 손상을 찾는 용도다. 저장값은 암호화하지 않는다.

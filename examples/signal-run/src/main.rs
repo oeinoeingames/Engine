@@ -42,7 +42,7 @@ fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
     {
         let capture = (args.first().is_some_and(|s| s == "--offscreen")).then(|| {
             std::ffi::CString::new(args.get(1).map_or("signal.png", String::as_str)).unwrap()
@@ -57,6 +57,6 @@ fn main() -> std::process::ExitCode {
         engine::host::run(&mut app, &mut audio, options).expect("desktop host failed");
         std::process::ExitCode::SUCCESS
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows, target_family = "wasm")))]
     panic!("Use --headless or build the Switch static library");
 }

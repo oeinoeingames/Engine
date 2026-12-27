@@ -14,9 +14,12 @@ pub use frame::FrameCapture;
 /// A disabled timer makes no clock calls. Durations are always nanoseconds.
 #[derive(Clone, Copy)]
 pub struct Timer {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
     start: Option<std::time::Instant>,
-    #[cfg(all(not(feature = "std"), target_os = "none"))]
+    #[cfg(any(
+        all(not(feature = "std"), target_os = "none"),
+        all(feature = "host", target_family = "wasm")
+    ))]
     start: Option<u64>,
 }
 #[cfg(all(not(feature = "std"), target_os = "none"))]
@@ -27,26 +30,38 @@ fn ticks() -> u64 {
     // SAFETY: platform monotonic clock, no pointer arguments.
     unsafe { engine_ticks_ns() }
 }
+#[cfg(all(feature = "host", target_family = "wasm"))]
+use crate::web::ticks_ns as ticks;
 impl Timer {
     pub fn start(_enabled: bool) -> Self {
         Self {
-            #[cfg(feature = "std")]
+            #[cfg(all(feature = "std", not(target_family = "wasm")))]
             start: _enabled.then(std::time::Instant::now),
-            #[cfg(all(not(feature = "std"), target_os = "none"))]
+            #[cfg(any(
+                all(not(feature = "std"), target_os = "none"),
+                all(feature = "host", target_family = "wasm")
+            ))]
             start: _enabled.then(ticks),
         }
     }
     pub fn elapsed_ns(self) -> u64 {
-        #[cfg(feature = "std")]
+        #[cfg(all(feature = "std", not(target_family = "wasm")))]
         {
             self.start
                 .map_or(0, |start| start.elapsed().as_nanos() as u64)
         }
-        #[cfg(all(not(feature = "std"), target_os = "none"))]
+        #[cfg(any(
+            all(not(feature = "std"), target_os = "none"),
+            all(feature = "host", target_family = "wasm")
+        ))]
         {
             self.start.map_or(0, |start| ticks().saturating_sub(start))
         }
-        #[cfg(all(not(feature = "std"), not(target_os = "none")))]
+        #[cfg(not(any(
+            all(feature = "std", not(target_family = "wasm")),
+            all(not(feature = "std"), target_os = "none"),
+            all(feature = "host", target_family = "wasm")
+        )))]
         {
             0
         }
@@ -228,6 +243,8 @@ impl Profile {
                 "macos"
             } else if cfg!(target_os = "windows") {
                 "windows"
+            } else if cfg!(target_family = "wasm") {
+                "web"
             } else {
                 "other"
             }

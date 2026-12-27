@@ -1,13 +1,15 @@
 //! Strictly nonblocking IPv4 datagrams. Console FFI exchanges octets, never
 //! platform sockaddr layouts. Only discovery sockets enable address sharing.
-use super::{Address, Error, Result, GROUP};
+#[cfg(any(target_os = "none", not(target_family = "wasm")))]
+use super::GROUP;
+use super::{Address, Error, Result};
 use core::net::Ipv4Addr;
 
 #[cfg(all(test, feature = "std"))]
 std::thread_local! {pub(super) static STALL: core::cell::Cell<bool> = const {core::cell::Cell::new(false)};}
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
 pub(crate) struct Socket(std::net::UdpSocket);
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
 impl Socket {
     pub fn bind(address: Address, listen: Option<Ipv4Addr>) -> Result<Self> {
         use socket2::{Domain, Protocol, Socket, Type};
@@ -168,6 +170,27 @@ impl Socket {
             }
             _ => Err(Error::Io),
         }
+    }
+}
+/// Browsers have no datagram sockets, so opening one reports an I/O error.
+#[cfg(all(feature = "std", target_family = "wasm"))]
+pub(crate) struct Socket(core::convert::Infallible);
+#[cfg(all(feature = "std", target_family = "wasm"))]
+impl Socket {
+    pub fn bind(_: Address, _: Option<Ipv4Addr>) -> Result<Self> {
+        Err(Error::Io)
+    }
+    pub fn set_interface(&self, _: Ipv4Addr) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn local(&self) -> Result<Address> {
+        match self.0 {}
+    }
+    pub fn send(&self, _: Address, _: &[u8]) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn recv(&self, _: &mut [u8]) -> Result<Option<(Address, usize)>> {
+        match self.0 {}
     }
 }
 #[cfg(target_os = "none")]

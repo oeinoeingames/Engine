@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+  body { margin: 0; padding: 32px 16px; font: 16px/1.6 system-ui, sans-serif; }
+  main { max-width: 960px; margin: auto; }
+  canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+</style>
+<main>
+  <h1>{{TITLE}}</h1>
+  <canvas id="game"></canvas>
+  <p><button id="toggle">시작</button> <button id="stop">종료</button></p>
+</main>
+<script type="module">
+// 파일을 직접 열면 브라우저가 모듈을 막습니다. HTTP 서버로 여세요.
+import { start } from './relay.js';
+
+const toggle = document.getElementById('toggle');
+let game = null, paused = false;
+toggle.onclick = async () => {
+    if (game) {
+        paused = !paused;
+        paused ? game.pause() : game.resume();
+        toggle.textContent = paused ? '계속' : '일시정지';
+        if (!paused) game.canvas.focus();
+        return;
+    }
+    toggle.disabled = true;
+    try {
+        game = await start({
+            canvas: document.getElementById('game'),
+            wasm: './{{NAME}}.wasm',{{PACK}}
+            onExit() { game = null; paused = false; toggle.textContent = '시작'; },
+        });
+        toggle.textContent = '일시정지';
+    } finally {
+        toggle.disabled = false;
+    }
+};
+document.getElementById('stop').onclick = () => game?.stop();
+</script>
+</html>

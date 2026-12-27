@@ -60,6 +60,10 @@ pub fn dispatch(dir: &Path, command: Cmd) -> Result<Value> {
                         .args(["--bin", name, "--lib", "--target-dir"])
                         .arg(&build),
                 )?,
+                Target::Web | Target::WebLib => package::execute(
+                    crate::web::compiler(&sdk, &dir, "check", &build)?
+                        .args(["--bin", name, "--lib"]),
+                )?,
                 Target::Switch => package::execute(
                     Command::new(sdk.join("scripts/arm64.sh"))
                         .env("ENGINE_MANIFEST", &manifest)

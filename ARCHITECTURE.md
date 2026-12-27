@@ -17,7 +17,7 @@ Rust game   ── Rust SDK (World, Input, Assets, AudioClock)
               ├─ memory / asset streaming / jobs
               ├─ render  ── 2D | 3D | 3D + UI | null
               ├─ audio   ── basic | spatial | rhythm | offline
-              └─ host    ── macOS | Switch | Windows | virtual
+              └─ host    ── macOS | Switch | Windows | Web | virtual
 ```
 
 - Rust가 게임 상태와 규칙을 소유한다. 게임은 파일 경로, OS 시계, GPU 객체에 직접 접근하지 않는다. 엔진이 입력 이벤트와 시간을 주입한다. 작은 컴포넌트 저장소와 순서가 명시된 시스템으로 시작한다.
@@ -30,6 +30,7 @@ Rust game   ── Rust SDK (World, Input, Assets, AudioClock)
 | macOS MVP | AppKit | Metal | Core Audio |
 | Switch | devkitA64 + libnx | deko3d | libnx audout |
 | Windows | Win32 / XInput | Vulkan / Direct3D 12 (wgpu) | WASAPI |
+| Web | DOM / Gamepad API | WebGL2 | Web Audio |
 | 자동화 | 가상 입력과 시계 | Null 또는 실제 GPU의 오프스크린 타깃 | 샘플 버퍼 출력 |
 
 ## 2. Switch 빌드 가능성부터 확인

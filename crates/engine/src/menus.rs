@@ -113,7 +113,8 @@ impl Menu {
     /// Show the resolution picker for games that apply this setting through the
     /// desktop host. Dedicated console targets retain their fixed render size.
     pub fn with_render_resolution(mut self) -> Self {
-        self.render_resolution_enabled = cfg!(any(target_os = "macos", windows));
+        self.render_resolution_enabled =
+            cfg!(any(target_os = "macos", windows, target_family = "wasm"));
         self
     }
 
@@ -547,7 +548,7 @@ mod tests {
         menu = menu.with_render_resolution();
         assert_eq!(
             menu.render_resolution_enabled,
-            cfg!(any(target_os = "macos", windows))
+            cfg!(any(target_os = "macos", windows, target_family = "wasm"))
         );
         // Exercise the picker logic on every test host.
         menu.render_resolution_enabled = true;

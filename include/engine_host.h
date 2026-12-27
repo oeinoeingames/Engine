@@ -131,7 +131,7 @@ enum EngineCursor {
     ENGINE_CURSOR_ARROW, ENGINE_CURSOR_HAND, ENGINE_CURSOR_IBEAM, ENGINE_CURSOR_CROSSHAIR,
     ENGINE_CURSOR_RESIZE_HORIZONTAL, ENGINE_CURSOR_RESIZE_VERTICAL, ENGINE_CURSOR_HIDDEN
 };
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__wasm__)
 /* Set the client-area cursor during the main-thread update callback. */
 void engine_host_set_cursor(uint32_t cursor);
 /* Set the mouse-look capture preference during the main-thread update callback. */

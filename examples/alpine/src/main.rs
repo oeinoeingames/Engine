@@ -2,7 +2,7 @@
 static ALLOCATOR: engine::diagnostics::TrackedAllocator<std::alloc::System> =
     engine::diagnostics::TrackedAllocator(std::alloc::System);
 fn main() -> std::process::ExitCode {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
     if std::env::args().nth(1).as_deref() == Some("--capture") {
         let args: Vec<_> = std::env::args().skip(2).collect();
         let [w, h, file] = args.as_slice() else {
@@ -47,7 +47,7 @@ fn main() -> std::process::ExitCode {
             },
         );
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_family = "wasm"))]
     if alpine::run().is_ok() {
         return std::process::ExitCode::SUCCESS;
     }

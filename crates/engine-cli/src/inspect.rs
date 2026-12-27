@@ -156,6 +156,17 @@ pub fn doctor(target: Target) -> Result<Value> {
                 "method":if native.is_some(){"native"}else{"local-vm"},"download_on_first_build":!ready && bootstrap,
                 "device_tested":false})
         }
+        Target::Web | Target::WebLib => {
+            let library = output(
+                Path::new("rustc"),
+                &["--print", "target-libdir", "--target", crate::web::TRIPLE],
+            );
+            let ready = library.is_some_and(|dir| Path::new(&dir).is_dir());
+            if !ready {
+                missing.push("rustup target add wasm32-unknown-unknown");
+            }
+            json!({"target":"web","build_target":crate::web::TRIPLE,"rust_target_ready":ready})
+        }
         Target::Pak => json!({"target":"pak"}),
     };
     Ok(

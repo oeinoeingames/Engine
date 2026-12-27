@@ -126,3 +126,13 @@ macOS에서 Windows x64 MSVC 대상의 워크스페이스 컴파일 검사를 �
 동일한 MSVC Night Relay 배포 ZIP을 macOS의 CrossOver Preview에서 압축을 풀어 시험했다. WASAPI 스트림은 CrossOver를 거쳐 Mac Core Audio로 연결했고, Direct3D 12 검사를 위해 임시 CrossOver 실행 환경에 Microsoft DXC를 추가했다. 두 백엔드 모두 98,000점으로 완주했고 장치·음악 버퍼 언더런과 입력 손실은 0회였다. 헤드리스 리플레이의 최종 상태가 일치했다.
 
 장치 검사와 리플레이 재현 명령은 [Windows 안내](windows.md#wasapi-장치-검증)에 있다.
+
+## 웹
+
+2026-12-27, Apple Silicon Mac의 Chromium 기반 브라우저에서 확인했다.
+
+- 예제 8개와 Night Relay를 wasm으로 빌드해 실행했다. LAN Rooms는 네트워크를 쓸 수 없다고 표시한다.
+- Alpine 4× MSAA 화면을 1280×720 Metal 캡처와 비교했다. 표본으로 고른 세 영역의 평균색 차이는 채널당 1/255 이내였고, 나머지 차이는 MSAA 경계와 시간에 따라 움직이는 물에서 나왔다.
+- 단일 HTML을 `file://`로 열어 실행했다. 설정 저장 뒤 새로고침, 패닉 표시, 포커스 전환, WebGL 컨텍스트 복구, 한 페이지에서 두 게임 실행, 정지 후 재시작을 확인했다.
+- Latency Probe에서 오디오 버퍼 694개가 샘플 단위로 이어졌고 언더런은 없었다.
+- Pointer Lock은 자동화 창에서 거부되어 API를 대체한 상태로 게임 쪽 동작만 확인했다. 실제 마우스 고정, 터치, 게임패드, Safari, Firefox, 입력에서 소리까지의 지연은 확인하지 않았다.

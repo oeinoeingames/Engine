@@ -62,6 +62,8 @@ enum Backend {
     Directory(PathBuf),
     #[cfg(target_os = "none")]
     Sd(alloc::ffi::CString),
+    #[cfg(all(feature = "host", target_family = "wasm"))]
+    Web(alloc::ffi::CString),
 }
 pub struct Storage {
     backend: Backend,
@@ -118,7 +120,7 @@ impl Storage {
         Self::open_backend(Backend::Memory, limit)
     }
     /// Opens an isolated namespace in the user's application data directory
-    /// (or sdmc:/switch/relay/ on libnx). The limit counts key and value bytes.
+    /// (sdmc:/switch/relay/ on libnx, or localStorage in a browser). The limit counts key and value bytes.
     pub fn open(namespace: &str, limit: usize) -> Result<Self> {
         if namespace.is_empty()
             || namespace.len() > 48
@@ -128,7 +130,12 @@ impl Storage {
         {
             return Err(Error::InvalidNamespace);
         }
-        #[cfg(feature = "std")]
+        #[cfg(all(feature = "host", target_family = "wasm"))]
+        {
+            let name = alloc::ffi::CString::new(namespace).map_err(|_| Error::InvalidNamespace)?;
+            Self::open_backend(Backend::Web(name), limit)
+        }
+        #[cfg(all(feature = "std", not(target_family = "wasm")))]
         {
             let data = if cfg!(target_os = "windows") {
                 std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -155,7 +162,11 @@ impl Storage {
                 limit,
             )
         }
-        #[cfg(not(any(feature = "std", target_os = "none")))]
+        #[cfg(not(any(
+            all(feature = "std", not(target_family = "wasm")),
+            all(feature = "host", target_family = "wasm"),
+            target_os = "none"
+        )))]
         {
             let _ = limit;
             Err(Error::Unavailable)
@@ -360,6 +371,22 @@ impl Backend {
                 }
                 Ok(Some(bytes))
             }
+            #[cfg(all(feature = "host", target_family = "wasm"))]
+            Self::Web(name) => {
+                let size = crate::web::store_read(name, bank, &mut []);
+                let size = usize::try_from(size).map_err(|_| Error::Io)?;
+                if size == 0 {
+                    return Ok(None);
+                }
+                if size > MAX_FILE {
+                    return Err(Error::Corrupt);
+                }
+                let mut bytes = alloc::vec![0;size];
+                if crate::web::store_read(name, bank, &mut bytes) != size as i32 {
+                    return Err(Error::Io);
+                }
+                Ok(Some(bytes))
+            }
             #[cfg(target_os = "none")]
             Self::Sd(name) => {
                 // SAFETY: name is a validated C string. The first call queries the
@@ -419,6 +446,12 @@ impl Backend {
             #[cfg(feature = "std")]
             Self::Directory(dir) => replace_file(&dir.join(alloc::format!("data.{bank}")), &data)
                 .map_err(|_| Error::Io)?,
+            #[cfg(all(feature = "host", target_family = "wasm"))]
+            Self::Web(name) => {
+                if crate::web::store_write(name, bank, &data) != 0 {
+                    return Err(Error::Io);
+                }
+            }
             #[cfg(target_os = "none")]
             Self::Sd(name) => {
                 // SAFETY: single game-thread SD writer, both buffers live through the call.

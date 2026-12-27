@@ -2,6 +2,16 @@ const std = @import("std");
 const root = @import("root");
 const with_spatial = if (@hasDecl(root, "enable_spatial")) root.enable_spatial else true;
 
+// wasm32 has no 64-bit atomics without shared memory. The browser host runs the
+// game and the mixer on one thread, where ordinary access is sufficient.
+const single_thread = @import("builtin").target.cpu.arch == .wasm32;
+inline fn load64(ptr: *const u64, comptime order: std.builtin.AtomicOrder) u64 {
+    return if (single_thread) ptr.* else @atomicLoad(u64, ptr, order);
+}
+inline fn store64(ptr: *u64, value: u64, comptime order: std.builtin.AtomicOrder) void {
+    if (single_thread) ptr.* = value else @atomicStore(u64, ptr, value, order);
+}
+
 const music_capacity: u32 = 8192;
 const command_capacity: u32 = 256;
 const voice_capacity: u32 = 64;
@@ -291,29 +301,29 @@ fn consumeCommands(state: *State, music_read: *u32, voices_released: *u32) void 
 }
 
 fn publish(state: *State, playback_ns: u64, next_sample: u64) void {
-    const sequence = @atomicLoad(u64, &state.sequence, .monotonic);
-    @atomicStore(u64, &state.sequence, sequence +% 1, .seq_cst);
-    @atomicStore(u64, &state.playback.sample, state.sample, .seq_cst);
-    @atomicStore(u64, &state.playback.playback_ns, playback_ns, .seq_cst);
-    @atomicStore(u64, &state.playback.next_sample, next_sample, .seq_cst);
+    const sequence = load64(&state.sequence, .monotonic);
+    store64(&state.sequence, sequence +% 1, .seq_cst);
+    store64(&state.playback.sample, state.sample, .seq_cst);
+    store64(&state.playback.playback_ns, playback_ns, .seq_cst);
+    store64(&state.playback.next_sample, next_sample, .seq_cst);
     @atomicStore(u32, &state.playback.paused, @intFromBool(state.paused), .seq_cst);
     @atomicStore(u32, &state.playback.generation, state.generation, .seq_cst);
-    @atomicStore(u64, &state.sequence, sequence +% 2, .seq_cst);
+    store64(&state.sequence, sequence +% 2, .seq_cst);
 }
 
 export fn engine_audio_playback(state: *const State, out: *Playback) u32 {
     for (0..4) |_| {
-        const first = @atomicLoad(u64, &state.sequence, .seq_cst);
+        const first = load64(&state.sequence, .seq_cst);
         if (first == 0) return 0;
         if (first & 1 != 0) continue;
         const snapshot: Playback = .{
-            .sample = @atomicLoad(u64, &state.playback.sample, .seq_cst),
-            .playback_ns = @atomicLoad(u64, &state.playback.playback_ns, .seq_cst),
-            .next_sample = @atomicLoad(u64, &state.playback.next_sample, .seq_cst),
+            .sample = load64(&state.playback.sample, .seq_cst),
+            .playback_ns = load64(&state.playback.playback_ns, .seq_cst),
+            .next_sample = load64(&state.playback.next_sample, .seq_cst),
             .paused = @atomicLoad(u32, &state.playback.paused, .seq_cst),
             .generation = @atomicLoad(u32, &state.playback.generation, .seq_cst),
         };
-        if (first == @atomicLoad(u64, &state.sequence, .seq_cst)) {
+        if (first == load64(&state.sequence, .seq_cst)) {
             out.* = snapshot;
             return 1;
         }
@@ -322,7 +332,7 @@ export fn engine_audio_playback(state: *const State, out: *Playback) u32 {
 }
 
 export fn engine_audio_underruns(state: *const State) u64 {
-    return @atomicLoad(u64, &state.underruns, .monotonic);
+    return load64(&state.underruns, .monotonic);
 }
 
 fn addPanned(total: *Stereo, pcm: Stereo, gain: f32, pan: f32) void {
@@ -426,8 +436,8 @@ fn render(
         pcm[2 * frame + 1] = std.math.clamp(total.right * volume, -1, 1);
     }
     if (missing_music != 0) {
-        const previous = @atomicLoad(u64, &state.underruns, .monotonic);
-        @atomicStore(u64, &state.underruns, previous +| missing_music, .monotonic);
+        const previous = load64(&state.underruns, .monotonic);
+        store64(&state.underruns, previous +| missing_music, .monotonic);
     }
 }
 

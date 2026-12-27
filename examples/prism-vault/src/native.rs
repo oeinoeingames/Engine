@@ -188,6 +188,8 @@ pub fn run_native(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Re
         let backend = host::windows_backend().unwrap_or("windows");
         #[cfg(target_os = "macos")]
         let backend = "metal";
+        #[cfg(target_family = "wasm")]
+        let backend = "webgl2";
         println!(
             "{}",
             serde_json::json!({

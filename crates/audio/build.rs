@@ -30,7 +30,8 @@ fn main() {
         .arg(&source)
         .args(["-O", "ReleaseFast"])
         .arg(format!("-femit-bin={}", output.join(archive).display()));
-    if !windows {
+    let web = target == "wasm32-unknown-unknown";
+    if !windows && !web {
         build.arg("-fPIC");
     }
     // Keep machine-specific Zig cache and source paths out of release artifacts.
@@ -47,6 +48,14 @@ fn main() {
                 "aarch64-freestanding",
                 "-mcpu",
                 "cortex_a57",
+                "-fno-compiler-rt",
+            ]);
+        }
+        _ if web => {
+            build.args([
+                "-target",
+                "wasm32-freestanding",
+                "-mcpu=generic+bulk_memory+simd128",
                 "-fno-compiler-rt",
             ]);
         }

@@ -17,7 +17,8 @@ fn main() {
     ]);
     let windows = target.contains("-windows-");
     let msvc = target.ends_with("-msvc");
-    if !windows {
+    let web = target == "wasm32-unknown-unknown";
+    if !windows && !web {
         compiler.arg("-fPIC");
     }
     // Keep machine-specific Zig cache and source paths out of release artifacts.
@@ -26,6 +27,12 @@ fn main() {
     }
     if target == "aarch64-unknown-none" {
         compiler.args(["-target", "aarch64-freestanding", "-mcpu=cortex_a57"]);
+    } else if web {
+        compiler.args([
+            "-target",
+            "wasm32-freestanding",
+            "-mcpu=generic+bulk_memory+simd128",
+        ]);
     } else if target == "aarch64-linux-android" {
         compiler.args(["-target", "aarch64-linux-android"]);
     } else if windows {
