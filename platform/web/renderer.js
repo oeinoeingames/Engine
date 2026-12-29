@@ -25,11 +25,17 @@ void main() {
     color = vec4(mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
                      vec3(greaterThan(c, vec3(0.0031308)))), 1.0);
 }`;
+// Uploading to an sRGB texture every frame is several times slower than RGBA8 in
+// Chromium on Metal. Nearest filtering lets the shader decode with the same result.
 const OVERLAY = HEADER + `
 uniform sampler2D source;
 in vec2 uv;
 out vec4 color;
-void main() { color = texture(source, uv); }`;
+void main() {
+    vec4 c = texture(source, uv);
+    color = vec4(mix(c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, vec3(2.4)),
+                     vec3(greaterThan(c.rgb, vec3(0.04045)))), c.a);
+}`;
 const FXAA = HEADER + `
 uniform sampler2D source;
 in vec2 uv;
@@ -532,7 +538,7 @@ class Renderer {
             if (this.overlayKey !== key) {
                 if (this.overlay) gl.deleteTexture(this.overlay);
                 this.overlay = this.texture(gl.NEAREST, gl.CLAMP_TO_EDGE);
-                gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, o.width, o.height);
+                gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, o.width, o.height);
                 this.overlayKey = key;
             }
             gl.bindTexture(gl.TEXTURE_2D, this.overlay);
