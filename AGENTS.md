@@ -22,6 +22,8 @@
 | 설정·점수·일반 저장 | `crates/engine/src/storage.rs`, `platform/switch/storage.c` | `cargo test -p engine --features std storage` |
 | GLB·OBJ·환경·애니메이션 | `crates/engine-cli/src/model_source`, `crates/scene/src/model`, `crates/engine/src/animation.rs`, `examples/observatory` | `cargo test -p scene`, `./engine test --project examples/observatory --headless --json` |
 | 프레임 비용·그래픽·덤프 | `crates/engine/src/diagnostics.rs`, `crates/engine-cli/src/profile`, `crates/scene/src/raster.rs` | `cargo build --release -p engine-cli --locked && python3 scripts/verify-tools.py` |
+| 물리: 강체·질의·관절·캐릭터·전투 | `crates/scene/src/physics`, [물리](docs/physics.md) | `cargo test -p scene`, 성능은 `cargo test --release -p scene performance -- --nocapture --test-threads=1` |
+| 레벨의 물리 속성·예제 | `crates/engine/src/physics`, `examples/physics-lab` | `cargo test -p engine physics`, `./engine test --project examples/physics-lab --headless --json` |
 | 플랫폼 경계 | `include/engine_host.h`, `crates/engine/src/host.rs`, `platform` | `scripts/verify.sh`, `scripts/package.sh all` |
 
 게임 규칙과 입력 기록에서 OS 시계를 직접 읽지 않는다. 오디오 콜백에는 파일 읽기, 할당과 대기 작업을 넣지 않는다. 플랫폼 공통 코드는 Switch에서 `core + alloc`만으로 빌드된다. ABI 레이아웃을 바꾸면 Rust와 두 호스트의 크기 검사, 버전과 테스트도 함께 맞춘다.

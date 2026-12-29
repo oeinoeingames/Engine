@@ -20,6 +20,8 @@ pub mod menus;
 pub mod model_asset;
 #[cfg(any(feature = "std", target_os = "none"))]
 pub mod net;
+#[cfg(feature = "3d")]
+pub mod physics;
 pub mod progress;
 pub mod random;
 pub mod runtime;
@@ -53,4 +55,7 @@ mod guides {
     #[cfg(feature = "3d")]
     #[doc = include_str!("../../../docs/models.md")]
     mod models {}
+    #[cfg(feature = "3d")]
+    #[doc = include_str!("../../../docs/physics.md")]
+    mod physics {}
 }

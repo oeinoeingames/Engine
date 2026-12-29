@@ -2,7 +2,7 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use engine::{
     level::{LevelProject, Object},
     model_asset::ModelAsset,
-    scene::{Aabb, Animator, ColliderKind, CollisionFilter, Mat4, PhysicsWorld, Vec3},
+    scene::{Aabb, Animator, ColliderId, ColliderKind, CollisionFilter, Mat4, PhysicsWorld, Vec3},
 };
 
 pub const FILTER: CollisionFilter = CollisionFilter::new(1, 2 | 4);
@@ -18,7 +18,7 @@ pub struct Receiver {
     pub display: DisplayObject,
     pub origin: Vec3,
     pub tint: Vec3,
-    pub collider: usize,
+    pub collider: ColliderId,
 }
 
 pub struct Vault {
@@ -28,8 +28,8 @@ pub struct Vault {
     pub receivers: [Receiver; 3],
     pub gate: DisplayObject,
     pub gate_bounds: Aabb,
-    pub gate_collider: usize,
-    pub exit: usize,
+    pub gate_collider: ColliderId,
+    pub exit: ColliderId,
     pub physics: PhysicsWorld,
     pub surfaces: ModelAsset,
     pub model_bytes: usize,

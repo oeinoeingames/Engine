@@ -29,7 +29,7 @@ For native presentation, consume the frame's raw vertex pointer before rebuildin
 - `NormalMap` supports optional vertex-level normal sampling before skinning. For per-pixel materials pass `SurfaceMaps` alongside the mesh. The first RGBA8 texture stores sRGB albedo and roughness, the second linear tangent-space normals and metallic weight. The scene builder supplies UV coordinates, tangents and handedness. The Metal, deko3d and CPU paths share bilinear sampling with repeat addressing.
 - Set two optional finite-radius lights with `SceneBuilder::set_point_lights`. The directional light casts shadows. The built-in stage chooses a 256, 512 or 1024 texel shadow edge according to its quality level.
 - Store parent-first joints in a `Rig`, sample a clip into a matrix palette, and provide skin weights and the palette with a mesh instance.
-- `PhysicsWorld` provides nearest finite-segment raycasts and sweeps axis-aligned kinematic bodies against static boxes, including sliding contacts. Pass a fixed simulation step to the world.
+- `PhysicsWorld` simulates rigid bodies and joints, answers ray, shape-cast and overlap queries, and drives capsule characters, projectiles, force volumes and verlet chains. The older finite-segment raycast and swept axis-aligned body remain. Pass a fixed step to `simulate`. See the [physics guide](../../docs/physics.md) (Korean).
 - `ReferenceRenderer` clips triangles in homogeneous coordinates and uses perspective-correct material interpolation, depth testing, GGX shading and comparison-filtered directional shadows. Use its output for rendering checks. Native implementations may differ in raster coverage and floating-point rounding.
 
 ## Verification

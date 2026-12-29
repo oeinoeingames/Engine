@@ -18,13 +18,22 @@ pub use surface::SurfaceMaps;
 
 pub use animation::{AnimationClip, Joint, Keyframe, Rig, RigError, SkinWeights, Transform};
 pub use camera::{Camera2d, OrbitCamera};
-pub use math::{Mat4, Quat, Vec2, Vec3};
+pub use math::{Mat3, Mat4, Quat, Vec2, Vec3};
 pub use mesh::{
     Camera, DirectionalLight, Lod, Material, Mesh, MeshError, MeshInstance, NormalMap, SceneBuilder,
 };
+/// A physics constraint. `Joint` alone names an animation joint.
+pub use physics::Joint as PhysicsJoint;
 pub use physics::{
-    Aabb, CharacterController, ColliderKind, CollisionFilter, PhysicsBody, PhysicsWorld, RayHit,
-    TriggerEvent, TriggerPhase, TriggerTracker,
+    launch_velocity, separate_agents, Aabb, Agent, BlastHit, BodyDesc, BodyId, BodyKind, BoneDesc,
+    CapsuleController, Chain, ChainCapsule, CharacterConfig, CharacterController, CharacterInput,
+    CharacterState, Collider, ColliderDesc, ColliderId, ColliderKind, CollisionFilter,
+    ContactEvent, ContactPhase, DebugOptions, ForceVolume, HeightField, HitTracker, Homing, Hull,
+    JointDesc, JointEvent, JointId, JointKind, LineColor, MassProperties, Motor, OverlapEvent,
+    PhysicsBody, PhysicsError, PhysicsWorld, PointHit, Pose, Projectile, ProjectileHit,
+    ProjectileOutcome, QueryFilter, QueryPredicate, Ragdoll, RayHit, RigidBody, Shape,
+    SimulationSettings, Spring, TriMesh, TriggerEvent, TriggerPhase, TriggerTracker,
+    MAX_HULL_VERTICES,
 };
 pub use raster::{
     DebugSettings, DebugView, PixelProbe, RasterError, ReferenceRenderer, SurfaceSample,

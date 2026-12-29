@@ -171,6 +171,16 @@ impl Mesh {
         self.bounds
     }
 
+    /// Rest-pose vertex positions in object space.
+    pub fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.vertices.iter().map(|vertex| vertex.position)
+    }
+
+    /// Counter-clockwise triangle corner indices.
+    pub fn indices(&self) -> &[u32] {
+        &self.indices
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }

@@ -8,6 +8,11 @@ pub struct Entity {
     generation: u32,
 }
 impl Entity {
+    /// Rebuilds a handle that was stored as plain numbers.
+    #[cfg(feature = "3d")]
+    pub(crate) fn from_parts(index: u32, generation: u32) -> Self {
+        Self { index, generation }
+    }
     pub fn index(self) -> u32 {
         self.index
     }

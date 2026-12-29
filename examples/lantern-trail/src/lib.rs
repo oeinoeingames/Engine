@@ -586,7 +586,9 @@ impl Game for LanternTrail {
             .triggers
             .update(&self.physics, self.body.bounds(), PLAYER)
             .iter()
-            .filter_map(|event| (event.phase == TriggerPhase::Enter).then_some(event.collider))
+            .filter_map(|event| {
+                (event.phase == TriggerPhase::Enter).then_some(event.collider.index())
+            })
             .collect::<Vec<_>>();
         // Resolve embers before a gate if authored sensors touch.
         entered.sort_by_key(|&index| match self.map().features[index].kind {

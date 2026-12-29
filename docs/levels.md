@@ -68,6 +68,35 @@
 
 인스턴스나 하위 프리팹에 작성한 변환과 스칼라 필드는 상속 값을 덮어쓴다. `properties` 안의 JSON 객체는 키별로 재귀 병합된다. 배열과 스칼라는 해당 값 전체가 교체된다. 위 예시에서 `exit`는 회색 대신 호박색 재질을 쓰며 `metalness` 값과 배율을 상속한다.
 
+## physics 속성
+
+`properties.physics`가 있는 오브젝트는 `engine::physics::LevelPhysics::build`에서 물체와 콜라이더가 된다. 사용법은 [물리](physics.md)에 있다.
+
+```json
+"physics": {
+  "body": "dynamic",
+  "shape": {"type": "capsule", "radius": 0.4, "half_height": 0.6},
+  "density": 1.0, "friction": 0.6, "restitution": 0.1, "rolling_resistance": 0.02,
+  "layer": 1, "mask": 4294967295,
+  "trigger": false, "bullet": false,
+  "lock": ["rx", "rz"]
+}
+```
+
+`shape`만 필수다. `body`는 `static`(기본), `dynamic`, `kinematic`이다. 기본값은 밀도 1, 마찰 0.5, 반발 0, 구름 저항 0.02, `layer` 1, `mask` 전체다. `lock`은 `x`, `y`, `z`, `rx`, `ry`, `rz`의 배열이다.
+
+| `type` | 필드 | 허용하는 배율 |
+|---|---|---|
+| `sphere` | `radius` | 세 축이 같아야 한다 |
+| `capsule` | `radius`, `half_height` | 세 축이 같아야 한다 |
+| `cylinder` | `radius`, `half_height` | X와 Z가 같아야 한다 |
+| `box` | `half` [x, y, z] | 자유 |
+| `hull` | `points`(생략하면 메시 콜백) | 자유 |
+| `mesh` | 없음(메시 콜백) | 자유, 동적 물체 불가 |
+| `heightfield` | `columns`, `rows`, `spacing` [x, z], `heights` | 뒤집기 불가, 동적 물체 불가 |
+
+위치와 회전은 오브젝트의 월드 변환에서 얻고 배율은 도형에 적용한다. 전단이 생긴 변환, 알 수 없는 필드, 범위를 벗어난 값은 `파일:objects[번호].properties.physics.필드: 메시지` 형식의 진단이 되며 모든 문제를 한 번에 보고한다. 프리팹의 `physics`는 다른 `properties`처럼 키별로 재귀 병합된다.
+
 ## 로딩, 검사, 재가져오기
 
 게임은 `engine::level::LevelProject::load`에 인덱스의 상대 경로와 바이트 읽기 함수를 전달한다. 패키지와 개발용 파일 트리에서 같은 경로를 사용한다. `scene(id)`는 프리팹이 해석된 장면을 반환한다. `Scene::spawn_into`는 각 오브젝트를 기존 `World`에 별도 엔티티로 추가하고 오브젝트 ID에서 엔티티 핸들로 연결하는 맵을 반환한다. 게임은 이 맵을 사용해 충돌, 렌더링과 상호작용 컴포넌트를 추가할 수 있다.

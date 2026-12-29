@@ -15,6 +15,7 @@ members = [
     "examples/ui-gallery",
     "examples/lantern-trail",
     "examples/prism-vault",
+    "examples/physics-lab",
 ]
 default-members = ["crates/engine-cli"]
 

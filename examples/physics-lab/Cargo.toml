@@ -1,0 +1,21 @@
+[package]
+name = "physics-lab"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[package.metadata.relay]
+title = "Physics Lab"
+only_2d = false
+test_trace = "replays/tour.json"
+level_index = "project.levels.json"
+
+[dependencies]
+libm = "0.2"
+engine = { path = "../../crates/engine", default-features = false, features = ["3d", "host"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["testing"] }

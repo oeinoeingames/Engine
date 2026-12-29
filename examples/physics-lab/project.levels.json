@@ -1,0 +1,19 @@
+{
+ "version": 1,
+ "start": {
+  "scene": "lab",
+  "spawn": "entry"
+ },
+ "scenes": [
+  {
+   "id": "lab",
+   "path": "levels/lab.json"
+  }
+ ],
+ "prefabs": [
+  {
+   "id": "crate",
+   "path": "prefabs/crate.json"
+  }
+ ]
+}

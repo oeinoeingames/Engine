@@ -55,7 +55,7 @@ assert_eq!(world.get::<Position>(player).unwrap().0, 2.0);
 
 [Observatory](../examples/observatory/src/lib.rs)는 `ModelAsset`의 인스턴스를 만들어 셰이프 키와 관절을 함께 재생하고 HUD를 그린다. [모델·애니메이션·HDR](models.md)에서 `engine::animation::Clip<T>`, 스프라이트 시퀀스와 3D 애니메이터의 사용법을 확인할 수 있다.
 
-`PhysicsWorld`는 유한 구간 레이와 정적 박스에 대한 이동 AABB 충돌, 미끄러짐을 지원한다. 충돌 검사를 고정 틱에서 실행한다. 음원 가림과 렌더링에 같은 벽의 경계를 사용한 예제는 `Stage::speaker`에 있다.
+`PhysicsWorld`는 강체, 관절, 여러 도형의 질의, 캡슐 캐릭터와 전투 판정을 지원한다. 기존 정적 박스 레이와 이동 AABB도 그대로 쓸 수 있다. 시뮬레이션과 충돌 검사는 고정 틱에서 실행한다. 사용법은 [물리](physics.md)에 있다. 음원 가림과 렌더링에 같은 벽의 경계를 사용한 예제는 `Stage::speaker`에 있다.
 
 ## 안티앨리어싱
 
