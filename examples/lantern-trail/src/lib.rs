@@ -633,6 +633,8 @@ impl Game for LanternTrail {
             }
         }
         if let Some(art) = &self.art {
+            // The Switch host draws the commands on the GPU.
+            canvas.set_deferred(cfg!(target_os = "none"));
             art.draw(self, fraction, &mut canvas);
         }
         self.canvas = Some(canvas);
@@ -641,8 +643,9 @@ impl Game for LanternTrail {
     fn picture(&self) -> Picture<'_> {
         self.canvas
             .as_ref()
-            .map_or_else(Picture::default, |canvas| {
-                Picture::overlay(canvas.texture())
+            .map_or_else(Picture::default, |canvas| Picture {
+                quads: canvas.quads(),
+                ..Picture::overlay(canvas.texture())
             })
     }
 

@@ -33,6 +33,8 @@ mod native {
     pub unsafe fn engine_video_close(_: *mut c_void) {}
 }
 
+use crate::graphics::{texture_key, Texture};
+
 /// Decoder behind a [`Video`], for on-screen diagnostics.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -58,6 +60,10 @@ pub struct Video {
     raw: core::ptr::NonNull<core::ffi::c_void>,
     pixels: Vec<u32>,
     ready: bool,
+    width: u32,
+    height: u32,
+    key: u64,
+    revision: u32,
 }
 impl Video {
     /// Open a file and scale its frames to `width` by `height`.
@@ -75,12 +81,27 @@ impl Video {
             raw: core::ptr::NonNull::new(raw)?,
             pixels,
             ready: false,
+            width,
+            height,
+            key: texture_key(),
+            revision: 0,
         })
     }
     /// Zero when the container does not say.
     pub fn duration_ns(&self) -> u64 {
         // SAFETY: raw stays open for the life of self.
         unsafe { native::engine_video_duration_ns(self.raw.as_ptr()) }
+    }
+    /// The picture last returned by [`Self::frame_at`], ready to draw.
+    pub fn texture(&self) -> Option<Texture<'_>> {
+        // SAFETY: u32 pixels have no padding and the bytes live with self.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(self.pixels.as_ptr().cast(), self.pixels.len() * 4)
+        };
+        self.ready
+            .then(|| Texture::new(self.width, self.height, bytes))
+            .flatten()
+            .map(|texture| texture.keyed(self.key, self.revision))
     }
     pub fn stats(&self) -> Stats {
         let mut stats = Stats::default();
@@ -97,7 +118,10 @@ impl Video {
             native::engine_video_frame(self.raw.as_ptr(), time_ns, self.pixels.as_mut_ptr().cast())
         };
         match result {
-            1 => self.ready = true,
+            1 => {
+                self.ready = true;
+                self.revision = self.revision.wrapping_add(1);
+            }
             0 => {}
             _ => self.ready = false,
         }

@@ -3,7 +3,10 @@ const std = @import("std");
 const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
 const Command = extern struct {
     pixels: ?[*]align(1) const u32,
+    key: u64,
+    revision: u32,
     pitch: u32,
+    height: u32,
     tint: u32,
     source: Rect,
     dest: Rect,

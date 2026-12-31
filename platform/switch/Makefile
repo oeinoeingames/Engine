@@ -41,7 +41,7 @@ ifeq ($(FLAT),1)
 CFLAGS += -DENGINE_2D_ONLY
 endif
 LDFLAGS := -specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(TARGET).map
-OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(BUILD)/video.o $(GAME_INPUT) $(ZIG_OBJ)
+OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(BUILD)/quads.o $(BUILD)/video.o $(GAME_INPUT) $(ZIG_OBJ)
 LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 LIBS := -ldeko3d -lnx -lm
 ifneq ($(strip $(VIDEO)),)
@@ -58,7 +58,7 @@ endif
 LD := $(CC)
 ROMFS := $(BUILD)/romfs
 NROFLAGS := --icon=$(APP_ICON) --nacp=$(TARGET).nacp --romfsdir=$(ROMFS)
-SHADERS := $(addprefix $(ROMFS)/shaders/,ui.vert.dksh ui.frag.dksh)
+SHADERS := $(addprefix $(ROMFS)/shaders/,ui.vert.dksh ui.frag.dksh quad.vert.dksh quad.frag.dksh)
 ifneq ($(FLAT),1)
 SHADERS += $(addprefix $(ROMFS)/shaders/,world.vert.dksh world.frag.dksh shadow.vert.dksh shadow.frag.dksh)
 endif

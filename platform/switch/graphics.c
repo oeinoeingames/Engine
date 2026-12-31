@@ -1,4 +1,5 @@
 #include "graphics.h"
+#include "quads.h"
 #include "resolution.h"
 
 #include <deko3d.h>
@@ -21,7 +22,8 @@ enum {
     NORMAL_IMAGE_SLOT = 4,
     AUX_IMAGE_SLOT = 5,
     ENV_IMAGE_SLOT = 6,
-    IMAGE_COUNT = 7,
+    QUAD_IMAGE_SLOT = 7,
+    IMAGE_COUNT = QUAD_IMAGE_SLOT + QUAD_IMAGES,
     SAMPLER_COUNT = 3,
     UNIFORM_BYTES = 2 * DK_UNIFORM_BUF_ALIGNMENT,
     COUNTER_OFFSET = UNIFORM_BYTES,
@@ -63,7 +65,7 @@ struct SwitchGraphics {
     DkCmdBuf commands;
     DkSwapchain swapchain;
     DkMemBlock code, command_storage, shared, vertices, ui_upload;
-    DkShader world_vertex, world_fragment, shadow_vertex, shadow_fragment, ui_vertex, ui_fragment;
+    DkShader world_vertex, world_fragment, shadow_vertex, shadow_fragment, ui_vertex, ui_fragment, quad_vertex, quad_fragment;
     GpuImage screen[SCREEN_COUNT], depth, shadow, ui, scaled, multisample;
     GpuImage albedo, normals, aux, environment;
     DkMemBlock map_upload, env_upload;
@@ -72,6 +74,9 @@ struct SwitchGraphics {
     float exposure;
     bool split_passes;
     ResolutionScale scale;
+    SwitchQuads *quads;
+    uint64_t fixed_key;
+    uint32_t fixed_vertices; /* leading vertices the buffer already holds */
     bool submitted_world;
     DkFence fence;
     bool in_flight;
@@ -83,7 +88,7 @@ _Static_assert(COUNTER_OFFSET + GPU_MARKER_COUNT * sizeof(GpuReport) <= IMAGE_DE
 _Static_assert(SAMPLER_DESCRIPTOR_OFFSET + SAMPLER_COUNT * sizeof(DkSamplerDescriptor) <=
                DK_MEMBLOCK_ALIGNMENT, "sampler capacity");
 _Static_assert(sizeof(EngineVertex) == 112 && sizeof(EngineScene) == 272 &&
-               sizeof(EngineFrame) == 424, "engine graphics ABI");
+               sizeof(EngineFrame) == 440 && sizeof(EngineQuad) == 88, "engine graphics ABI");
 _Static_assert(offsetof(EngineVertex, normal) == 16 && offsetof(EngineVertex, albedo) == 32 &&
                offsetof(EngineVertex, tangent) == 48 && offsetof(EngineVertex, uv) == 64 &&
                offsetof(EngineVertex, uv_rect) == 80 && offsetof(EngineVertex, emission) == 96,
@@ -234,6 +239,8 @@ SwitchGraphics *switch_graphics_open(const EngineOptions *options) {
 #endif
         { &graphics->ui_vertex, "romfs:/shaders/ui.vert.dksh" },
         { &graphics->ui_fragment, "romfs:/shaders/ui.frag.dksh" },
+        { &graphics->quad_vertex, "romfs:/shaders/quad.vert.dksh" },
+        { &graphics->quad_fragment, "romfs:/shaders/quad.frag.dksh" },
     };
     uint32_t code_offset = 0;
     for (size_t i = 0; i < sizeof(shaders) / sizeof(shaders[0]); ++i) {
@@ -256,6 +263,10 @@ SwitchGraphics *switch_graphics_open(const EngineOptions *options) {
     for (unsigned i = 0; i < 3; ++i) sampler.wrapMode[i] = DkWrapMode_Repeat;
     dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(shared + SAMPLER_DESCRIPTOR_OFFSET) + 2,
                                   &sampler);
+
+    graphics->quads = switch_quads_open(graphics->device, &graphics->quad_vertex,
+                                        &graphics->quad_fragment);
+    if (!graphics->quads) goto error;
 
     DkCmdBufMaker commands;
     dkCmdBufMakerDefaults(&commands, graphics->device);
@@ -428,12 +439,33 @@ static void upload_textures(SwitchGraphics *graphics, DkCmdBuf cmd, bool ui) {
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
 }
 
+/* A new buffer holds nothing, so forget what the old one did. */
+static bool resize_vertices(SwitchGraphics *graphics, uint64_t size) {
+    if (graphics->vertices && size <= dkMemBlockGetSize(graphics->vertices)) return true;
+    graphics->fixed_vertices = 0;
+    return resize_buffer(graphics, &graphics->vertices, size);
+}
+
+/* Runs chosen by the engine, or everything when there is no list. */
+static void draw_ranges(DkCmdBuf cmd, const EngineRange *ranges, uint32_t count,
+                        uint32_t vertex_count) {
+    /* A very broken up list would overflow the command memory. */
+    if (!ranges || count > 1024) {
+        dkCmdBufDraw(cmd, DkPrimitive_Triangles, vertex_count, 1, 0, 0);
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (ranges[i].first < vertex_count && ranges[i].count <= vertex_count - ranges[i].first)
+            dkCmdBufDraw(cmd, DkPrimitive_Triangles, ranges[i].count, 1, ranges[i].first, 0);
+    }
+}
+
 static bool prepare_world(SwitchGraphics *graphics, const EngineFrame *frame,
                           uint32_t width, uint32_t height, DkMsMode samples, bool scaled, EngineSample *sample) {
     const EngineScene *scene = &frame->scene;
     uint64_t vertex_bytes = (uint64_t)scene->vertex_count * sizeof(EngineVertex);
     if (!scene->vertices || scene->vertex_count % 3 != 0 ||
-        !resize_buffer(graphics, &graphics->vertices, vertex_bytes) ||
+        !resize_vertices(graphics, vertex_bytes) ||
         !resize_sampled_image(graphics, &graphics->depth, width, height,
                       DkImageFormat_ZF32, DkImageFlags_UsageRender, samples)) return false;
     if (samples != DkMsMode_1x) {
@@ -482,8 +514,15 @@ static bool prepare_world(SwitchGraphics *graphics, const EngineFrame *frame,
     uniforms.material_options[3] = samples != DkMsMode_1x;
     uniforms.material_options[2] = graphics->aux.memory != NULL;
     memcpy(dkMemBlockGetCpuAddr(graphics->shared), &uniforms, sizeof(uniforms));
-    memcpy(dkMemBlockGetCpuAddr(graphics->vertices), scene->vertices, vertex_bytes);
-    if (sample) sample->upload_bytes += sizeof(uniforms) + vertex_bytes;
+    uint32_t fixed = frame->fixed_vertices <= scene->vertex_count ? frame->fixed_vertices : 0;
+    uint32_t kept = fixed && frame->fixed_key == graphics->fixed_key &&
+                    fixed == graphics->fixed_vertices ? fixed : 0;
+    uint64_t skipped = (uint64_t)kept * sizeof(EngineVertex);
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(graphics->vertices) + skipped,
+           (const uint8_t *)scene->vertices + skipped, vertex_bytes - skipped);
+    graphics->fixed_key = frame->fixed_key;
+    graphics->fixed_vertices = fixed;
+    if (sample) sample->upload_bytes += sizeof(uniforms) + vertex_bytes - skipped;
     return true;
 }
 
@@ -531,12 +570,20 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         release(graphics, &graphics->environment.memory);
         release(graphics, &graphics->scaled.memory);
         release(graphics, &graphics->vertices);
+        graphics->fixed_vertices = 0;
         release(graphics, &graphics->depth.memory);
         release(graphics, &graphics->multisample.memory);
         release(graphics, &graphics->shadow.memory);
     }
-    bool overlay = frame->rgba != NULL;
+    bool quads = frame->quads != NULL;
+    bool overlay = frame->rgba != NULL && !quads;
     if (overlay && !prepare_ui(graphics, frame, sample)) return false;
+    if (quads) {
+        uint8_t *descriptors = dkMemBlockGetCpuAddr(graphics->shared);
+        if (!switch_quads_prepare(graphics->quads, frame, frame_index,
+                (DkImageDescriptor *)(descriptors + IMAGE_DESCRIPTOR_OFFSET) + QUAD_IMAGE_SLOT,
+                sample ? &sample->upload_bytes : NULL)) return false;
+    }
     uint64_t acquire_start = sample ? graphics_now_ns() : 0;
     if (sample) sample->upload_ns = acquire_start - upload_start;
 
@@ -571,6 +618,7 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
     dkCmdBufBindImageDescriptorSet(cmd, shared + IMAGE_DESCRIPTOR_OFFSET, IMAGE_COUNT);
     dkCmdBufBindSamplerDescriptorSet(cmd, shared + SAMPLER_DESCRIPTOR_OFFSET, SAMPLER_COUNT);
     upload_textures(graphics, cmd, overlay);
+    if (quads) switch_quads_upload(graphics->quads, cmd);
 
     DkImageView screen, depth, shadow;
     dkImageViewDefaults(&screen, &graphics->screen[slot].image);
@@ -602,7 +650,7 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
             dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0, 0);
             const DkShader *shaders[] = { &graphics->shadow_vertex, &graphics->shadow_fragment };
             dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, graphics->aux.memory ? 2 : 1);
-            dkCmdBufDraw(cmd, DkPrimitive_Triangles, scene->vertex_count, 1, 0, 0);
+            draw_ranges(cmd, frame->shadow_ranges, frame->shadow_range_count, scene->vertex_count);
             if (split) mark_pass(cmd, shared, GPU_SHADOW_END);
             dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
         }
@@ -642,7 +690,7 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         if (graphics->environment.memory) {
             dkCmdBufBindTexture(cmd, DkStage_Fragment, 5, dkMakeTextureHandle(ENV_IMAGE_SLOT, 1));
         }
-        dkCmdBufDraw(cmd, DkPrimitive_Triangles, scene->vertex_count, 1, 0, 0);
+        draw_ranges(cmd, frame->view_ranges, frame->view_range_count, scene->vertex_count);
     }
     if (samples != DkMsMode_1x) {
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
@@ -686,6 +734,27 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         if (split) mark_pass(cmd, shared, GPU_OVERLAY_END);
     }
 
+    if (quads) {
+        if (split) mark_pass(cmd, shared, GPU_OVERLAY_START);
+        // Blend the stored sRGB values, as the CPU rasterizer does.
+        DkImageView stored;
+        dkImageViewDefaults(&stored, &graphics->screen[slot].image);
+        stored.format = DkImageFormat_RGBA8_Unorm;
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
+        dkCmdBufBindRenderTarget(cmd, &stored, NULL);
+        set_area(cmd, SCREEN_WIDTH, SCREEN_HEIGHT);
+        DkBlendState blend;
+        dkBlendStateDefaults(&blend);
+        dkColorStateSetBlendEnable(&color_state, 0, true);
+        dkCmdBufBindColorState(cmd, &color_state);
+        dkCmdBufBindBlendState(cmd, 0, &blend);
+        depth_state.depthTestEnable = false;
+        depth_state.depthWriteEnable = false;
+        dkCmdBufBindDepthStencilState(cmd, &depth_state);
+        switch_quads_draw(graphics->quads, cmd, QUAD_IMAGE_SLOT);
+        if (split) mark_pass(cmd, shared, GPU_OVERLAY_END);
+    }
+
     mark_gpu(cmd, shared, GPU_FRAME_END, DkCounter_Timestamp);
     dkQueueSubmitCommands(graphics->queue, dkCmdBufFinishList(cmd));
     dkQueueSignalFence(graphics->queue, &graphics->fence, false);
@@ -697,9 +766,10 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
     if (sample) {
         sample->present_ns = graphics_now_ns() - present_start;
         sample->encode_ns = present_start - encode_start;
-        sample->gpu_bytes = graphics->bytes;
+        sample->gpu_bytes = graphics->bytes + switch_quads_bytes(graphics->quads);
         sample->vertices = world ? scene->vertex_count : 0;
-        sample->draws = world + (world && scene->shadow_size) + scaled + overlay;
+        sample->draws = world + (world && scene->shadow_size) + scaled + overlay +
+                        (quads ? switch_quads_draws(graphics->quads) : 0);
         sample->render_width = width;
         sample->render_height = height;
     }
@@ -711,7 +781,7 @@ uint32_t switch_graphics_min_height(const SwitchGraphics *graphics) {
 }
 
 uint64_t switch_graphics_peak_bytes(const SwitchGraphics *graphics) {
-    return graphics->peak_bytes;
+    return graphics->peak_bytes + switch_quads_bytes(graphics->quads);
 }
 
 void switch_graphics_close(SwitchGraphics *graphics) {
@@ -728,6 +798,7 @@ void switch_graphics_close(SwitchGraphics *graphics) {
     release(graphics, &graphics->scaled.memory);
     release(graphics, &graphics->vertices);
     release(graphics, &graphics->ui_upload);
+    switch_quads_close(graphics->quads);
     release(graphics, &graphics->albedo.memory);
     release(graphics, &graphics->normals.memory);
     release(graphics, &graphics->aux.memory);

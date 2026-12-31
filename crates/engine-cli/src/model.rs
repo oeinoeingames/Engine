@@ -320,6 +320,7 @@ impl Application for Preview {
     }
     fn picture(&self) -> Picture<'_> {
         Picture {
+            quads: None,
             overlay: None,
             world: Some((&self.frame, self.builder.vertices())),
             surface: self.asset.maps.as_ref(),

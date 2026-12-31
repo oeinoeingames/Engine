@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define ENGINE_ABI 8
+#define ENGINE_ABI 9
 #define ENGINE_SAMPLE_RATE 48000
 #define ENGINE_MAX_INPUTS 64
 enum EngineAction {
@@ -99,6 +99,19 @@ typedef struct EngineScene {
 } EngineScene;
 /* A run of whole triangles in EngineScene.vertices. */
 typedef struct EngineRange { uint32_t first, count; } EngineRange;
+typedef struct EngineRect { int32_t x, y, w, h; } EngineRect;
+/* A rectangle of `tint` (pixels null), or the `source` part of an RGBA8
+   straight-alpha image stretched to `dest` with nearest sampling and multiplied
+   by `tint`. Canvas pixels, clipped to `clip`, drawn in array order with "over"
+   on the stored sRGB values. flags: 1 mirrors x, 2 mirrors y. A nonzero key
+   names the image: upload again only when revision or size changes. */
+typedef struct EngineQuad {
+    const uint8_t *pixels;
+    uint64_t key;
+    uint32_t revision, pitch, height, tint;
+    EngineRect source, dest, clip;
+    uint32_t flags, order;
+} EngineQuad;
 typedef struct EngineFrame {
     /* RGBA8 straight-alpha sRGB, tightly packed top-left, nearest overlay, may be null.
        Pointers remain valid until next update. Composite after optional 3D pass. */
@@ -128,6 +141,10 @@ typedef struct EngineFrame {
     const EngineRange *view_ranges, *shadow_ranges;
     uint32_t view_range_count, shadow_range_count;
     uint64_t fixed_key;
+    /* When not null, draw these over a width x height canvas in place of rgba.
+       Only the Switch host reads them. Valid until next update. */
+    const EngineQuad *quads;
+    uint32_t quad_count, quad_reserved;
 } EngineFrame;
 typedef struct EngineApp {
     uint32_t abi, size;

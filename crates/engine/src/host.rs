@@ -2,10 +2,13 @@
 //! Audio runs on a separate callback with no reference to the application.
 use crate::graphics::Texture;
 use core::ffi::CStr;
-pub const ABI: u32 = 8;
+pub const ABI: u32 = 9;
 /// Whether this platform's renderer draws `Picture::effects`. Elsewhere the
 /// list is ignored, so a game that needs the light must draw its own version.
-pub const EFFECTS: bool = cfg!(all(feature = "3d", any(target_os = "macos", windows)));
+pub const EFFECTS: bool = cfg!(all(
+    feature = "3d",
+    any(target_os = "macos", windows, target_os = "none")
+));
 /// Longest `Picture::effects` a host accepts.
 pub const MAX_EFFECTS: usize = 65536;
 pub const MAX_INPUTS: usize = 64;
@@ -418,6 +421,8 @@ impl Input {
 #[derive(Default)]
 pub struct Picture<'a> {
     pub overlay: Option<Texture<'a>>,
+    /// Draw these in place of the overlay's pixels. See `Canvas::set_deferred`.
+    pub quads: Option<&'a [crate::graphics::Quad]>,
     #[cfg(feature = "3d")]
     pub world: Option<(&'a scene::EngineScene, &'a [scene::EngineVertex])>,
     #[cfg(feature = "3d")]
@@ -435,6 +440,7 @@ impl<'a> Picture<'a> {
     pub fn overlay(texture: Texture<'a>) -> Self {
         Self {
             overlay: Some(texture),
+            quads: None,
             #[cfg(feature = "3d")]
             world: None,
             #[cfg(feature = "3d")]
@@ -752,18 +758,21 @@ mod native {
         view_range_count: u32,
         shadow_range_count: u32,
         fixed_key: u64,
+        quads: *const crate::graphics::Quad,
+        quad_count: u32,
+        quad_reserved: u32,
     }
     /// Main-thread state behind the update callback.
     struct Context<'a, A> {
         game: &'a mut A,
-        #[cfg(all(feature = "3d", any(target_os = "macos", windows)))]
+        #[cfg(all(feature = "3d", any(target_os = "macos", windows, target_os = "none")))]
         plan: scene::DrawPlan,
     }
     const _: () = {
         assert!(size_of::<Input>() == 16);
         #[cfg(target_pointer_width = "64")]
         {
-            assert!(size_of::<Frame>() == 424);
+            assert!(size_of::<Frame>() == 440);
             assert!(size_of::<RawOptions>() == 96);
             assert!(size_of::<RawApp>() == 40);
         }
@@ -886,11 +895,19 @@ mod native {
             view_range_count: 0,
             shadow_range_count: 0,
             fixed_key: 0,
+            quads: ptr::null(),
+            quad_count: 0,
+            quad_reserved: 0,
         };
         if let Some(overlay) = p.overlay {
             packet.rgba = overlay.bytes().as_ptr();
             packet.width = overlay.bounds().w as u32;
             packet.height = overlay.bounds().h as u32;
+            if let Some(quads) = p.quads {
+                packet.rgba = ptr::null();
+                packet.quads = quads.as_ptr();
+                packet.quad_count = quads.len() as u32;
+            }
         }
         #[cfg(feature = "3d")]
         if let Some((scene, vertices)) = p.world {
@@ -904,8 +921,8 @@ mod native {
             }
             packet.scene = *scene;
             packet.scene.vertices = vertices.as_ptr();
-            // The web and Switch hosts draw and upload everything.
-            #[cfg(any(target_os = "macos", windows))]
+            // The web host draws and uploads everything.
+            #[cfg(any(target_os = "macos", windows, target_os = "none"))]
             {
                 let plan = &mut context.plan;
                 plan.update(scene, vertices, p.fixed);
@@ -989,7 +1006,7 @@ mod native {
         let resolution = game.render_resolution();
         let mut context = Context {
             game,
-            #[cfg(all(feature = "3d", any(target_os = "macos", windows)))]
+            #[cfg(all(feature = "3d", any(target_os = "macos", windows, target_os = "none")))]
             plan: Default::default(),
         };
         let app = RawApp {

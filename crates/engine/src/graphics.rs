@@ -1,5 +1,7 @@
 //! A CPU sprite batch. RGBA pixels use straight alpha and nearest filtering.
 //! A transparent target may also be presented on top of the GPU's 3D pass.
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::{marker::PhantomData, ptr};
 
@@ -88,6 +90,9 @@ pub struct Texture<'a> {
     pub(crate) width: u32,
     height: u32,
     bytes: &'a [u8],
+    key: u64,
+    revision: u32,
+    retained: bool,
 }
 impl<'a> Texture<'a> {
     pub fn new(width: u32, height: u32, bytes: &'a [u8]) -> Option<Self> {
@@ -95,7 +100,31 @@ impl<'a> Texture<'a> {
             width,
             height,
             bytes,
+            key: 0,
+            revision: 0,
+            retained: false,
         })
+    }
+    /// Name the content so a GPU host uploads it once. Keep `key` (from
+    /// [`texture_key`]) for one image and change `revision` when its pixels do.
+    /// Without a key the pixels are uploaded every frame.
+    pub fn keyed(self, key: u64, revision: u32) -> Self {
+        Self {
+            key,
+            revision,
+            ..self
+        }
+    }
+    /// Let a deferred canvas point at these pixels instead of copying them.
+    ///
+    /// # Safety
+    /// The pixels must stay alive and unchanged until the host has consumed the
+    /// frame, or until the canvas is next cleared, whichever is later.
+    pub unsafe fn retained(self) -> Self {
+        Self {
+            retained: true,
+            ..self
+        }
     }
     pub fn bounds(self) -> Rect {
         Rect::new(0, 0, self.width as i32, self.height as i32)
@@ -104,17 +133,37 @@ impl<'a> Texture<'a> {
         self.bytes
     }
 }
+/// A new identity for [`Texture::keyed`]. Never zero, never repeated.
+pub fn texture_key() -> u64 {
+    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+/// Quad flag: the caller keeps the pixels alive. Hosts ignore it.
+const RETAINED: u32 = 0x100;
+/// A deferred canvas's own copy of an image it was asked to draw.
+struct Held {
+    pixels: Box<[u8]>,
+    revision: u32,
+    used: u64,
+}
+/// Name, or address for unnamed pixels, then width and height.
+type HeldKey = (u64, usize, u32, u32);
 fn pixel_count(w: u32, h: u32) -> Option<usize> {
     if w == 0 || h == 0 || w > 16384 || h > 16384 {
         return None;
     }
     (w as usize).checked_mul(h as usize)
 }
+/// One clipped, tinted rectangle or image, in draw order. A host that draws
+/// with the GPU reads these instead of pixels (`EngineQuad` in engine_host.h).
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Command {
+pub struct Quad {
     pixels: *const u8,
+    key: u64,
+    revision: u32,
     pitch: u32,
+    height: u32,
     tint: u32,
     source: Rect,
     dest: Rect,
@@ -123,16 +172,41 @@ struct Command {
     order: u32,
 }
 unsafe extern "C" {
-    fn engine_draw(dst: *mut u32, width: u32, height: u32, cmds: *const Command, count: usize);
+    fn engine_draw(dst: *mut u32, width: u32, height: u32, cmds: *const Quad, count: usize);
 }
 
+/// Fill tightly packed RGBA8 `bytes` from the commands of a deferred canvas.
+pub(crate) fn rasterize(quads: &[Quad], bytes: &mut [u8], width: u32, height: u32) {
+    let mut pixels = alloc::vec![0u32; width as usize * height as usize];
+    assert_eq!(bytes.len(), pixels.len() * 4);
+    // SAFETY: quads borrowed from a canvas point at pixels it keeps alive.
+    unsafe {
+        engine_draw(
+            pixels.as_mut_ptr(),
+            width,
+            height,
+            quads.as_ptr(),
+            quads.len(),
+        )
+    };
+    for (to, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+        *to = pixel.to_le_bytes();
+    }
+}
 pub struct Canvas {
     density: i32,
     width: u32,
     height: u32,
     pixels: Vec<u32>,
     glyphs: font::Cache,
-    scratch: Vec<Command>,
+    scratch: Vec<Quad>,
+    deferred: bool,
+    held: BTreeMap<HeldKey, Held>,
+    /// Counts clears, to drop copies that are no longer drawn.
+    generation: u64,
+    /// Identity of this canvas's own pixels as a texture.
+    key: u64,
+    revision: u32,
 }
 impl Canvas {
     pub fn new(width: u32, height: u32) -> Option<Self> {
@@ -156,6 +230,11 @@ impl Canvas {
             pixels,
             glyphs: font::Cache::default(),
             scratch: Vec::new(),
+            deferred: false,
+            held: BTreeMap::new(),
+            generation: 0,
+            key: texture_key(),
+            revision: 0,
         })
     }
     pub fn width(&self) -> u32 {
@@ -165,12 +244,97 @@ impl Canvas {
         self.height
     }
     pub fn clear(&mut self, color: u32) {
-        self.pixels.fill(color);
+        self.revision = self.revision.wrapping_add(1);
+        if !self.deferred {
+            self.pixels.fill(color);
+            return;
+        }
+        self.scratch.clear();
+        // Keep what the last frame drew; the next one likely draws it again.
+        let last = self.generation;
+        self.held.retain(|_, image| image.used >= last);
+        self.generation += 1;
+        if color >> 24 != 0 {
+            let (w, h) = (
+                self.width as i32 / self.density,
+                self.height as i32 / self.density,
+            );
+            self.paint(|d| d.fill(0, 0, w, h, color));
+        }
+    }
+    /// Keep draw commands for a GPU host instead of filling pixels. Painting
+    /// accumulates until [`Self::clear`], so call that before redrawing (a frame
+    /// that is not redrawn keeps showing), and writes through
+    /// [`Self::pixels_mut`] are not shown.
+    pub fn set_deferred(&mut self, deferred: bool) {
+        // Calling it again keeps the commands, as pixels would be kept.
+        if self.deferred != deferred {
+            self.deferred = deferred;
+            self.scratch.clear();
+            self.held.clear();
+        }
+    }
+    /// Point new commands at copies this canvas owns, so that nothing borrowed
+    /// outlives [`Self::paint`].
+    fn hold(&mut self, first: usize) {
+        for quad in &mut self.scratch[first..] {
+            if quad.pixels.is_null() || quad.flags & RETAINED != 0 {
+                continue;
+            }
+            let address = if quad.key == 0 {
+                quad.pixels as usize
+            } else {
+                0
+            };
+            let key = (quad.key, address, quad.pitch, quad.height);
+            let length = quad.pitch as usize * quad.height as usize * 4;
+            let image = self.held.entry(key).or_insert_with(|| Held {
+                pixels: alloc::vec![0; length].into_boxed_slice(),
+                revision: quad.revision.wrapping_sub(1),
+                used: u64::MAX,
+            });
+            // Unnamed pixels may have changed since the last frame.
+            let stale =
+                image.revision != quad.revision || (quad.key == 0 && image.used != self.generation);
+            if stale {
+                // SAFETY: the texture is borrowed for the whole of paint and
+                // Texture::new checked that it holds pitch x height pixels.
+                let source = unsafe { core::slice::from_raw_parts(quad.pixels, length) };
+                image.pixels.copy_from_slice(source);
+                image.revision = quad.revision;
+            }
+            image.used = self.generation;
+            quad.pixels = image.pixels.as_ptr();
+        }
+    }
+    /// The commands since the last clear, when deferred.
+    pub fn quads(&self) -> Option<&[Quad]> {
+        self.deferred.then_some(self.scratch.as_slice())
+    }
+    /// Fill the pixels from the retained commands, for a capture of a deferred
+    /// canvas.
+    pub fn rasterize(&mut self) {
+        if !self.deferred {
+            return;
+        }
+        self.pixels.fill(0);
+        self.revision = self.revision.wrapping_add(1);
+        // SAFETY: commands point at copies held here or at retained textures.
+        unsafe {
+            engine_draw(
+                self.pixels.as_mut_ptr(),
+                self.width,
+                self.height,
+                self.scratch.as_ptr(),
+                self.scratch.len(),
+            )
+        };
     }
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
     pub fn pixels_mut(&mut self) -> &mut [u32] {
+        self.revision = self.revision.wrapping_add(1);
         &mut self.pixels
     }
     pub fn texture(&self) -> Texture<'_> {
@@ -182,17 +346,31 @@ impl Canvas {
             width: self.width,
             height: self.height,
             bytes,
+            key: self.key,
+            revision: self.revision,
+            retained: false,
         }
     }
     pub fn resident_bytes(&self) -> usize {
         self.glyphs.bytes
             + self.pixels.capacity() * 4
-            + self.scratch.capacity() * core::mem::size_of::<Command>()
+            + self.scratch.capacity() * core::mem::size_of::<Quad>()
+            + self
+                .held
+                .values()
+                .map(|image| image.pixels.len())
+                .sum::<usize>()
     }
     /// Texture borrows outlive the closure, including the final synchronous flush.
     pub fn paint<'tex>(&mut self, f: impl FnOnce(&mut DrawList<'_, 'tex>)) -> usize {
-        self.scratch.clear();
-        self.glyphs.begin();
+        if !self.deferred {
+            self.scratch.clear();
+        }
+        // Retained commands point at glyph masks, so only evict between frames.
+        if self.scratch.is_empty() {
+            self.glyphs.begin();
+        }
+        let first = self.scratch.len();
         let mut list = DrawList {
             glyphs: &mut self.glyphs,
             commands: &mut self.scratch,
@@ -209,28 +387,33 @@ impl Canvas {
         };
         f(&mut list);
         if list.unsorted {
-            list.commands.sort_unstable_by_key(|c| c.order);
+            list.commands[first..].sort_unstable_by_key(|c| c.order);
         }
-        let count = list.commands.len();
-        // SAFETY: command texture slices and destination are valid for this synchronous draw.
-        // source rectangles are checked by sprite(), destination writes are clipped in Zig.
-        unsafe {
-            engine_draw(
-                self.pixels.as_mut_ptr(),
-                self.width,
-                self.height,
-                list.commands.as_ptr(),
-                count,
-            )
-        };
-        self.scratch.clear();
+        let count = self.scratch.len() - first;
+        self.revision = self.revision.wrapping_add(1);
+        if self.deferred {
+            self.hold(first);
+        } else {
+            // SAFETY: command texture slices and destination are valid for this synchronous draw.
+            // source rectangles are checked by sprite(), destination writes are clipped in Zig.
+            unsafe {
+                engine_draw(
+                    self.pixels.as_mut_ptr(),
+                    self.width,
+                    self.height,
+                    self.scratch.as_ptr(),
+                    count,
+                )
+            };
+            self.scratch.clear();
+        }
         count
     }
 }
 pub struct DrawList<'a, 'tex> {
     density: i32,
     glyphs: &'a mut font::Cache,
-    commands: &'a mut Vec<Command>,
+    commands: &'a mut Vec<Quad>,
     clip: Rect,
     layer: u8,
     unsorted: bool,
@@ -256,12 +439,12 @@ impl<'tex> DrawList<'_, 'tex> {
         }
         self.clip = old;
     }
-    fn add(&mut self, mut cmd: Command) {
+    fn add(&mut self, mut cmd: Quad) {
         cmd.dest = cmd.dest.scaled(self.density);
         self.add_physical(cmd);
     }
     // Glyph destinations are already physical. Clips are always logical.
-    fn add_physical(&mut self, mut cmd: Command) {
+    fn add_physical(&mut self, mut cmd: Quad) {
         cmd.clip = self.clip.scaled(self.density);
         if cmd.tint >> 24 == 0 || !cmd.clip.intersection(cmd.dest).valid() {
             return;
@@ -275,9 +458,12 @@ impl<'tex> DrawList<'_, 'tex> {
         self.commands.push(cmd);
     }
     pub fn rect(&mut self, dest: Rect, tint: u32) {
-        self.add(Command {
+        self.add(Quad {
             pixels: ptr::null(),
             pitch: 0,
+            key: 0,
+            revision: 0,
+            height: 0,
             tint,
             source: Rect::default(),
             dest,
@@ -300,14 +486,17 @@ impl<'tex> DrawList<'_, 'tex> {
         if !source.valid() || source.intersection(texture.bounds()) != source || !dest.valid() {
             return false;
         }
-        self.add(Command {
+        self.add(Quad {
             pixels: texture.bytes.as_ptr(),
             pitch: texture.width,
+            height: texture.height,
+            key: texture.key,
+            revision: texture.revision,
             tint,
             source,
             dest,
             clip: self.clip,
-            flags: flip as u32,
+            flags: flip as u32 | if texture.retained { RETAINED } else { 0 },
             order: 0,
         });
         true
@@ -388,9 +577,12 @@ impl<'tex> DrawList<'_, 'tex> {
                         rescale(b.w),
                         rescale(b.h),
                     );
-                    let cmd = Command {
+                    let cmd = Quad {
                         pixels: mask.pixels.as_ptr().cast(),
                         pitch: b.w as u32,
+                        height: b.h as u32,
+                        key: mask.key,
+                        revision: 0,
                         tint: color,
                         source: Rect::new(0, 0, b.w, b.h),
                         dest,
@@ -448,6 +640,42 @@ mod font;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deferred_canvas_rasterizes_to_the_immediate_picture() {
+        let bytes = [255, 0, 0, 128, 0, 255, 0, 255];
+        let tex = Texture::new(2, 1, &bytes).unwrap();
+        let draw = |canvas: &mut Canvas| {
+            canvas.clear(rgb(0x102030));
+            canvas.paint(|d| {
+                d.image(tex, Rect::new(1, 1, 7, 5));
+                d.fill(0, 0, 4, 4, rgba(255, 255, 255, 90));
+            });
+            canvas.paint(|d| d.text(2, 2, 1, "A", WHITE));
+        };
+        let mut immediate = Canvas::scaled(16, 12, 2).unwrap();
+        draw(&mut immediate);
+        let mut deferred = Canvas::scaled(16, 12, 2).unwrap();
+        deferred.set_deferred(true);
+        draw(&mut deferred);
+        draw(&mut deferred);
+        // A host may repeat the request before a frame that draws nothing.
+        deferred.set_deferred(true);
+        assert_eq!(deferred.quads().map(<[Quad]>::len), Some(4));
+        // Temporaries drawn inside paint are gone by the time it is read.
+        deferred.paint(|_| {});
+        {
+            let temporary = alloc::vec![255u8; 4];
+            deferred.paint(|d| {
+                d.image(
+                    Texture::new(1, 1, &temporary).unwrap(),
+                    Rect::new(0, 0, 1, 1),
+                )
+            });
+        }
+        immediate.paint(|d| d.fill(0, 0, 1, 1, WHITE));
+        deferred.rasterize();
+        assert_eq!(deferred.pixels(), immediate.pixels());
+    }
     #[test]
     fn mixed_script_metrics_match_canvas_bounds() {
         assert!(text_width("WWW", 2) > text_width("iii", 2));

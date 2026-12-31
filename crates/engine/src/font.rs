@@ -24,6 +24,7 @@ pub fn advance(font: &FontRef<'_>, ch: char, size: i32) -> i32 {
 }
 pub struct Mask {
     pub pixels: Box<[u32]>,
+    pub key: u64,
     pub bounds: Rect,
 }
 #[derive(Default)]
@@ -55,7 +56,11 @@ impl Cache {
                         alpha(WHITE, (a * 255. + 0.5) as u8)
                 });
                 self.bytes += pixels.len() * 4;
-                Some(Mask { pixels, bounds })
+                Some(Mask {
+                    pixels,
+                    bounds,
+                    key: super::texture_key(),
+                })
             })
             .as_ref()
     }

@@ -445,6 +445,8 @@ impl<G: Game> Application for Runtime<G> {
             scene_ns = t.elapsed_ns();
             if let Some(c) = &mut self.canvas {
                 let t = Timer::start(recording);
+                // The Switch host draws the commands on the GPU.
+                c.set_deferred(cfg!(target_os = "none"));
                 self.game.draw(&self.world, self.clock.alpha(), c);
                 ui_ns = t.elapsed_ns();
             }
@@ -467,6 +469,7 @@ impl<G: Game> Application for Runtime<G> {
             }
             if let Some(canvas) = &self.canvas {
                 frame.overlay = Some(canvas.texture());
+                frame.quads = canvas.quads();
             }
             #[cfg(feature = "3d")]
             {
@@ -503,6 +506,7 @@ impl<G: Game> Application for Runtime<G> {
         }
         if let Some(c) = &self.canvas {
             frame.overlay = Some(c.texture());
+            frame.quads = c.quads();
         }
         frame
     }
@@ -650,6 +654,7 @@ mod tests {
             }
             fn picture(&self) -> Picture<'_> {
                 Picture {
+                    quads: None,
                     overlay: None,
                     world: Some((&self.1, self.0.vertices())),
                     surface: Some(self.0.surface_maps()),

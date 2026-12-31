@@ -26,7 +26,7 @@ _Static_assert(offsetof(EngineVertex, normal) == 16, "MSL normal offset");
 _Static_assert(offsetof(EngineVertex, albedo) == 32, "MSL albedo offset");
 _Static_assert(sizeof(Lighting) == 272, "MSL Lighting layout");
 
-_Static_assert(sizeof(EngineFrame)==424 && sizeof(EngineScene)==272, "C frame layout");
+_Static_assert(sizeof(EngineFrame)==440 && sizeof(EngineScene)==272, "C frame layout");
 _Static_assert(sizeof(EngineEffect)==64 && offsetof(EngineEffect, color)==32 &&
                offsetof(EngineEffect, softness)==48, "MSL effect layout");
 _Static_assert(sizeof(EnginePointLight)==32, "MSL point light layout");

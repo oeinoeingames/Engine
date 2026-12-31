@@ -18,7 +18,7 @@ enum { HOST_INVALID = -1, HOST_RENDER = -2, HOST_CAPTURE = -3,
        HOST_WINDOW = -4, HOST_AUDIO = -5 };
 
 _Static_assert(sizeof(EngineOptions) == 96 && sizeof(EngineStats) == 104 &&
-               sizeof(EngineSample) == 192 && sizeof(EngineFrame) == 424 &&
+               sizeof(EngineSample) == 192 && sizeof(EngineFrame) == 440 &&
                sizeof(EngineApp) == 40 && sizeof(EngineEvent) == 16,
                "Windows host ABI layout");
 

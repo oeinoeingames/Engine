@@ -37,9 +37,15 @@ impl FrameCapture {
         Self {
             index,
             sample,
-            overlay: picture
-                .overlay
-                .map(|t| (t.bounds().w as u32, t.bounds().h as u32, t.bytes().to_vec())),
+            overlay: picture.overlay.map(|t| {
+                let (w, h) = (t.bounds().w as u32, t.bounds().h as u32);
+                let mut bytes = t.bytes().to_vec();
+                // A deferred canvas has only its commands until someone asks.
+                if let Some(quads) = picture.quads {
+                    crate::graphics::rasterize(quads, &mut bytes, w, h);
+                }
+                (w, h, bytes)
+            }),
             #[cfg(feature = "3d")]
             world: picture.world.map(|(s, v)| {
                 let mut packet = *s;

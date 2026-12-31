@@ -6,7 +6,7 @@ use engine::memory::{Budget, Cache, MemorySample, Pressure};
 #[cfg(feature = "3d")]
 use engine::scene::{EngineScene, Stage, StageQuality};
 use engine::{
-    graphics::{alpha, fit_text, rgb, text_width, Canvas, DrawList, Rect, Texture},
+    graphics::{alpha, fit_text, rgb, text_width, texture_key, Canvas, DrawList, Rect, Texture},
     host::Picture,
     progress::RenderResolution,
 };
@@ -75,6 +75,9 @@ pub(crate) struct View<'a> {
     video: Option<engine::video::Video>,
     graph: Option<engine::framegraph::FrameGraph>,
     car: Canvas,
+    /// Identities of the still images, so a GPU host uploads each once.
+    car_key: u64,
+    sky_key: u64,
     seed: u64,
     title: String,
     show: bool,
@@ -98,6 +101,9 @@ impl<'a> View<'a> {
         _animation: crate::Animation,
     ) -> Self {
         let budget = Budget::new(limit);
+        let mut frame = Canvas::scaled(W as u32, H as u32, 2).unwrap();
+        // The Switch host draws the commands on the GPU.
+        frame.set_deferred(cfg!(target_os = "none"));
         Self {
             cache: Cache::new(budget.cache.min(budget.usable().saturating_sub(required))),
             budget,
@@ -105,12 +111,14 @@ impl<'a> View<'a> {
             required,
             next_poll: 0,
             over_limit: false,
-            frame: Canvas::scaled(W as u32, H as u32, 2).unwrap(),
+            frame,
             sky: None,
-            background,
+            background: background.map(|image| image.keyed(texture_key(), 0)),
             video: None,
             graph: None,
             car: coupe(),
+            car_key: texture_key(),
+            sky_key: texture_key(),
             seed,
             title,
             show: true,
@@ -161,6 +169,7 @@ impl<'a> View<'a> {
     pub fn picture(&self) -> Picture<'_> {
         Picture {
             overlay: self.show.then(|| self.frame.texture()),
+            quads: self.frame.quads(),
             #[cfg(feature = "3d")]
             surface: self.stage.as_ref().map(Stage::surface_maps),
             #[cfg(feature = "3d")]
@@ -295,22 +304,29 @@ impl<'a> View<'a> {
                 let time_ns =
                     u64::try_from(u128::from(s.song_sample) * 1_000_000_000 / u128::from(RATE))
                         .unwrap_or(u64::MAX);
-                if let Some(pixels) = video.frame_at(time_ns) {
-                    self.frame.pixels_mut().copy_from_slice(pixels);
-                    animated = true;
-                }
+                animated = video.frame_at(time_ns).is_some();
             }
         }
-        if !stage && !animated && self.background.is_none() {
+        let footage = self.video.as_ref().filter(|_| animated);
+        // SAFETY: the pixels belong to the video, which changes them only in the
+        // next draw, after the host has consumed this frame.
+        let footage = footage
+            .and_then(engine::video::Video::texture)
+            .map(|texture| unsafe { texture.retained() });
+        let sky = (!stage && !animated && self.background.is_none()).then(|| {
             let sky = self.sky.get_or_insert_with(|| match self.cache.remove(1) {
                 Some(Inactive::Sky(previous)) => previous,
                 _ => city(self.seed),
             });
-            self.frame.pixels_mut().copy_from_slice(sky.pixels());
-        }
+            sky.texture().keyed(self.sky_key, 0)
+        });
+        let car = self.car.texture().keyed(self.car_key, 0);
         let graph = self.graph.as_ref();
         let video_stats = self.video.as_ref().map(|video| video.stats());
         let commands = self.frame.paint(|d| {
+            if let Some(base) = footage.or(sky) {
+                d.image(base, Rect::new(0, 0, W, H));
+            }
             if animated {
                 // Keep notes readable over bright footage.
                 d.fill(0, 0, W, H, alpha(INK, 110));
@@ -318,7 +334,7 @@ impl<'a> View<'a> {
                 if let Some(source) = self.background {
                     d.image(source, Rect::new(0, 0, W, H))
                 } else {
-                    animate(d, self.car.texture(), time)
+                    animate(d, car, time)
                 }
             }
             if hide_ui {

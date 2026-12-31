@@ -90,7 +90,8 @@ int32_t engine_host_run(const EngineApp *app,const EngineOptions *options,Engine
         EngineFrame frame={0};
         int result=app->update(app->game,ns(t),events,n,1,&frame);
         if (t>duration) {assert(result==0); break;}
-        assert(result==1 && frame.rgba && frame.width==1280 && frame.height==720);
+        assert(result==1 && !frame.rgba && frame.quads && frame.width==1280 && frame.height==720);
+        assert(frame.quad_count>0 || !frame.scene.vertex_count);
         assert((frame.scene.vertex_count>0)==stage);
         if(stage){
             assert(frame.scene.vertices && frame.scene.vertex_count%3==0 && frame.scene.shadow_size>0);
