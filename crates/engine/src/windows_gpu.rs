@@ -224,7 +224,7 @@ impl WindowsGpu {
 
         let display = DisplayPipelines::new(&device, config.format);
         #[cfg(feature = "3d")]
-        let world = WorldRenderer::new(&device, &queue, FRAME_FORMAT);
+        let world = WorldRenderer::new(&adapter, &device, &queue, FRAME_FORMAT);
         let period_ns = f64::from(queue.get_timestamp_period());
         let timings = if can_timestamp && period_ns.is_finite() && period_ns > 0.0 {
             Some(GpuTimings::new(&device, period_ns))

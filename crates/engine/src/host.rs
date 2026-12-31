@@ -2,7 +2,12 @@
 //! Audio runs on a separate callback with no reference to the application.
 use crate::graphics::Texture;
 use core::ffi::CStr;
-pub const ABI: u32 = 7;
+pub const ABI: u32 = 8;
+/// Whether this platform's renderer draws `Picture::effects`. Elsewhere the
+/// list is ignored, so a game that needs the light must draw its own version.
+pub const EFFECTS: bool = cfg!(all(feature = "3d", any(target_os = "macos", windows)));
+/// Longest `Picture::effects` a host accepts.
+pub const MAX_EFFECTS: usize = 65536;
 pub const MAX_INPUTS: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
@@ -419,6 +424,12 @@ pub struct Picture<'a> {
     pub surface: Option<&'a scene::SurfaceMaps>,
     #[cfg(feature = "3d")]
     pub environment: Option<&'a scene::Environment>,
+    /// Lights over `world`, drawn in order. See [`EFFECTS`].
+    #[cfg(feature = "3d")]
+    pub effects: &'a [scene::Effect],
+    /// Leading vertices of `world` that renderers may keep between frames.
+    #[cfg(feature = "3d")]
+    pub fixed: Option<scene::FixedVertices>,
 }
 impl<'a> Picture<'a> {
     pub fn overlay(texture: Texture<'a>) -> Self {
@@ -430,6 +441,10 @@ impl<'a> Picture<'a> {
             surface: None,
             #[cfg(feature = "3d")]
             environment: None,
+            #[cfg(feature = "3d")]
+            effects: &[],
+            #[cfg(feature = "3d")]
+            fixed: None,
         }
     }
 }
@@ -729,12 +744,26 @@ mod native {
         env_key: u64,
         env_intensity: f32,
         env_yaw: f32,
+        effects: *const c_void,
+        effect_count: u32,
+        fixed_vertices: u32,
+        view_ranges: *const c_void,
+        shadow_ranges: *const c_void,
+        view_range_count: u32,
+        shadow_range_count: u32,
+        fixed_key: u64,
+    }
+    /// Main-thread state behind the update callback.
+    struct Context<'a, A> {
+        game: &'a mut A,
+        #[cfg(all(feature = "3d", any(target_os = "macos", windows)))]
+        plan: scene::DrawPlan,
     }
     const _: () = {
         assert!(size_of::<Input>() == 16);
         #[cfg(target_pointer_width = "64")]
         {
-            assert!(size_of::<Frame>() == 376);
+            assert!(size_of::<Frame>() == 424);
             assert!(size_of::<RawOptions>() == 96);
             assert!(size_of::<RawApp>() == 40);
         }
@@ -743,7 +772,7 @@ mod native {
         {
             use core::mem::offset_of;
             assert!(size_of::<EngineScene>() == 268);
-            assert!(size_of::<Frame>() == 352);
+            assert!(size_of::<Frame>() == 392);
             assert!(offset_of!(Frame, scene) == 12);
             assert!(offset_of!(Frame, surface_color) == 296);
             assert!(offset_of!(Frame, surface_key) == 312);
@@ -757,6 +786,8 @@ mod native {
             assert!(size_of::<RawApp>() == 24);
             assert!(offset_of!(RawApp, update) == 16);
         }
+        #[cfg(feature = "3d")]
+        assert!(size_of::<scene::Effect>() == 64);
         assert!(size_of::<Stats>() == 104);
         assert!(size_of::<FrameSample>() == 192);
     };
@@ -802,7 +833,8 @@ mod native {
         }
         // SAFETY: engine_host_run serializes update on the owner thread. The caller
         // passes count events only for the duration of this update.
-        let app = unsafe { &mut *state.cast::<A>() };
+        let context = unsafe { &mut *state.cast::<Context<'_, A>>() };
+        let app = &mut *context.game;
         let events = if count == 0 {
             &[]
         } else {
@@ -846,6 +878,14 @@ mod native {
             env_key: 0,
             env_intensity: 0.,
             env_yaw: 0.,
+            effects: ptr::null(),
+            effect_count: 0,
+            fixed_vertices: 0,
+            view_ranges: ptr::null(),
+            shadow_ranges: ptr::null(),
+            view_range_count: 0,
+            shadow_range_count: 0,
+            fixed_key: 0,
         };
         if let Some(overlay) = p.overlay {
             packet.rgba = overlay.bytes().as_ptr();
@@ -858,11 +898,33 @@ mod native {
                 || !scene.vertex_count.is_multiple_of(3)
                 || scene.shadow_size > 2048
                 || (scene.shadow_size != 0 && !scene.shadow_size.is_power_of_two())
+                || p.effects.len() > MAX_EFFECTS
             {
                 return -2;
             }
             packet.scene = *scene;
             packet.scene.vertices = vertices.as_ptr();
+            // The web and Switch hosts draw and upload everything.
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                let plan = &mut context.plan;
+                plan.update(scene, vertices, p.fixed);
+                packet.view_ranges = plan.view().as_ptr().cast();
+                packet.view_range_count = plan.view().len() as u32;
+                packet.shadow_ranges = plan.shadow().as_ptr().cast();
+                packet.shadow_range_count = plan.shadow().len() as u32;
+                if let Some(fixed) = p
+                    .fixed
+                    .filter(|fixed| fixed.count <= scene.vertex_count as usize)
+                {
+                    packet.fixed_vertices = fixed.count as u32;
+                    packet.fixed_key = fixed.key;
+                }
+            }
+            if EFFECTS && !p.effects.is_empty() {
+                packet.effects = p.effects.as_ptr().cast();
+                packet.effect_count = p.effects.len() as u32;
+            }
             if let Some(maps) = p.surface {
                 packet.surface_color = maps.color().as_ptr();
                 packet.surface_normal = maps.normal().as_ptr();
@@ -922,10 +984,18 @@ mod native {
         let mut stats = Stats::default();
         let sample_capacity = u32::try_from(samples.len()).map_err(|_| -1)?;
         samples.fill(FrameSample::default());
+        let physical_input = game.physical_input();
+        #[cfg(target_os = "macos")]
+        let resolution = game.render_resolution();
+        let mut context = Context {
+            game,
+            #[cfg(all(feature = "3d", any(target_os = "macos", windows)))]
+            plan: Default::default(),
+        };
         let app = RawApp {
             abi: ABI,
             size: size_of::<RawApp>() as u32,
-            game: ptr::from_mut(game).cast(),
+            game: ptr::from_mut(&mut context).cast(),
             audio: ptr::from_mut(audio).cast(),
             update: update::<A>,
             mix,
@@ -959,7 +1029,7 @@ mod native {
             ui: u32::from(options.ui),
             keypad: u32::from(options.keypad)
                 | (u32::from(options.mouse_look) << 1)
-                | (u32::from(game.physical_input()) << 2),
+                | (u32::from(physical_input) << 2),
         };
         #[cfg(windows)]
         crate::windows_gpu::reset_backend();
@@ -969,7 +1039,7 @@ mod native {
         #[cfg(target_os = "macos")]
         let result = {
             let (width, height) = if raw.offscreen == 0 {
-                game.render_resolution().unwrap_or_default()
+                resolution.unwrap_or_default()
             } else {
                 (0, 0)
             };

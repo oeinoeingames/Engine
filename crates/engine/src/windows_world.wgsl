@@ -70,7 +70,7 @@ fn material_uv(uv: vec2f, mapped: f32, rect: vec4f) -> vec2f {
 
 @fragment
 fn shadow_fragment(in: ShadowVaryings) {
-    if in.cutoff > 0.0 && in.uv_mapped.z > 0.5 && scene.material.z > 0.5 {
+    if in.cutoff > 0.0 && in.uv_mapped.z > 0.5 {
         let uv = material_uv(in.uv_mapped.xy, in.uv_mapped.z, in.uv_rect);
         if textureSampleLevel(aux, repeat_sampler, uv, 0.0).a < in.cutoff { discard; }
     }
@@ -150,8 +150,23 @@ fn environment_light(direction: vec3f, level: f32) -> vec3f {
                fract(level)) * scene.environment.z;
 }
 
+// Only materials with an aux map can be cut out. Everything else uses the entry
+// point without discard, so the GPU can reject hidden pixels before shading.
 @fragment
 fn world_fragment(in: WorldVaryings) -> @location(0) vec4f {
+    if in.emission_cutoff.w > 0.0 && in.uv_flags.z > 0.5 {
+        let uv = material_uv(in.uv_flags.xy, in.uv_flags.z, in.uv_rect);
+        if textureSampleLevel(aux, repeat_sampler, uv, 0.0).a < in.emission_cutoff.w { discard; }
+    }
+    return shade(in);
+}
+
+@fragment
+fn opaque_fragment(in: WorldVaryings) -> @location(0) vec4f {
+    return shade(in);
+}
+
+fn shade(in: WorldVaryings) -> vec4f {
     let position = in.position_roughness.xyz;
     var n = unit_vector(in.normal_metallic.xyz);
     let view = unit_vector(scene.eye_ambient.xyz - position);
@@ -179,13 +194,14 @@ fn world_fragment(in: WorldVaryings) -> @location(0) vec4f {
             n = unit_vector(t * direction.x + b * direction.y + n * direction.z);
         }
     }
-    if in.emission_cutoff.w > 0.0 && material_aux.a < in.emission_cutoff.w { discard; }
     roughness = clamp(roughness, 0.045, 1.0);
     metal = saturate(metal);
     let emission = albedo * in.albedo_emissive.w + in.emission_cutoff.rgb * material_aux.rgb;
     let nl = saturate(dot(n, l));
-    let shadow = visibility(in.light_clip, nl);
     let debug_view = u32(scene.material.y);
+    // Sunlight is zero on surfaces facing away, so their shadow is never seen.
+    var shadow = 1.0;
+    if nl > 0.0 || debug_view != 0u { shadow = visibility(in.light_clip, nl); }
     switch debug_view {
         case 1u: { return vec4f(albedo, 1.0); }
         case 2u: { return vec4f(n * 0.5 + 0.5, 1.0); }

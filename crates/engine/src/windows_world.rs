@@ -1,6 +1,6 @@
 use crate::windows_gpu::linear_color;
 use core::{mem::size_of_val, slice};
-use scene::{EngineScene, EngineVertex};
+use scene::{DrawRange, Effect, EngineScene, EngineVertex, FixedVertices};
 use wgpu::*;
 
 pub(crate) struct WorldMaps<'a> {
@@ -26,6 +26,11 @@ pub(crate) struct WorldFrame<'a> {
     pub vertices: &'a [EngineVertex],
     pub maps: Option<WorldMaps<'a>>,
     pub environment: Option<WorldEnvironment<'a>>,
+    pub effects: &'a [Effect],
+    /// `None` draws every vertex.
+    pub view_ranges: Option<&'a [DrawRange]>,
+    pub shadow_ranges: Option<&'a [DrawRange]>,
+    pub fixed: Option<FixedVertices>,
     pub exposure_ev: f32,
     pub debug_view: u32,
 }
@@ -74,6 +79,15 @@ struct MaterialKey {
     environment: Option<(u64, u32, u32)>,
 }
 
+struct EffectRenderer {
+    pipeline: RenderPipeline,
+    layout: BindGroupLayout,
+    uniforms: Buffer,
+    instances: Option<Buffer>,
+    /// Samples the world depth, so it is rebuilt with that texture.
+    bind: Option<BindGroup>,
+}
+
 struct Depth {
     size: [u32; 2],
     view: TextureView,
@@ -81,7 +95,10 @@ struct Depth {
 
 pub(crate) struct WorldRenderer {
     world: RenderPipeline,
+    world_opaque: RenderPipeline,
     shadow: RenderPipeline,
+    shadow_opaque: RenderPipeline,
+    effects: EffectRenderer,
     uniforms: Buffer,
     scene: BindGroup,
     material_layout: BindGroupLayout,
@@ -91,6 +108,8 @@ pub(crate) struct WorldRenderer {
     repeat_sampler: Sampler,
     clamp_sampler: Sampler,
     vertices: Option<Buffer>,
+    /// Leading contents of `vertices` left over from earlier frames.
+    fixed: Option<FixedVertices>,
     depth: Option<Depth>,
     shadow_depth: (Depth, BindGroup),
 }
@@ -98,10 +117,19 @@ pub(crate) struct WorldRenderer {
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 const VERTEX_ATTRIBUTES: [VertexAttribute; 7] = vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
                       4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
+const EFFECT_ATTRIBUTES: [VertexAttribute; 4] =
+    vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
 const _: () = assert!(size_of::<EngineVertex>() == 7 * size_of::<[f32; 4]>());
 
 impl WorldRenderer {
-    pub(crate) fn new(device: &Device, queue: &Queue, format: TextureFormat) -> Self {
+    pub(crate) fn new(
+        adapter: &Adapter,
+        device: &Device,
+        queue: &Queue,
+        format: TextureFormat,
+    ) -> Self {
+        let downlevel = adapter.get_downlevel_capabilities().flags;
+        let shadow_bias = shadow_bias(downlevel.contains(DownlevelFlags::DEPTH_BIAS_CLAMP));
         let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Relay scene uniform layout"),
             entries: &[BindGroupLayoutEntry {
@@ -154,8 +182,33 @@ impl WorldRenderer {
             &shader,
             &[&scene_layout, &material_layout, &shadow_layout],
             Some(format),
+            Some("world_fragment"),
+            Default::default(),
         );
-        let shadow = pipeline(device, &shader, &[&scene_layout, &material_layout], None);
+        let world_opaque = pipeline(
+            device,
+            &shader,
+            &[&scene_layout, &material_layout, &shadow_layout],
+            Some(format),
+            Some("opaque_fragment"),
+            Default::default(),
+        );
+        let shadow = pipeline(
+            device,
+            &shader,
+            &[&scene_layout, &material_layout],
+            None,
+            Some("shadow_fragment"),
+            shadow_bias,
+        );
+        let shadow_opaque = pipeline(
+            device,
+            &shader,
+            &[&scene_layout, &material_layout],
+            None,
+            None,
+            shadow_bias,
+        );
         let uniforms = device.create_buffer(&BufferDescriptor {
             label: Some("Relay scene uniforms"),
             size: (68 * size_of::<f32>()) as u64,
@@ -196,7 +249,10 @@ impl WorldRenderer {
         let shadow_depth = shadow_target(device, &shadow_layout, 1);
         Self {
             world,
+            world_opaque,
             shadow,
+            shadow_opaque,
+            effects: EffectRenderer::new(device, format),
             uniforms,
             scene,
             material_layout,
@@ -206,6 +262,7 @@ impl WorldRenderer {
             repeat_sampler,
             clamp_sampler,
             vertices: None,
+            fixed: None,
             depth: None,
             shadow_depth,
         }
@@ -221,7 +278,12 @@ impl WorldRenderer {
         frame: &WorldFrame<'_>,
     ) -> Result<(), String> {
         if self.depth.as_ref().is_none_or(|depth| depth.size != size) {
-            self.depth = Some(depth_target(device, size, TextureUsages::RENDER_ATTACHMENT));
+            self.depth = Some(depth_target(
+                device,
+                size,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            ));
+            self.effects.bind = None;
         }
         let shadow_size = frame.scene.shadow_size.max(1);
         if self.shadow_depth.0.size[0] != shadow_size {
@@ -266,14 +328,28 @@ impl WorldRenderer {
                 usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
+            self.fixed = None;
         }
         let vertices = self.vertices.as_ref().unwrap();
+        let resident = match frame.fixed {
+            Some(fixed) if self.fixed == frame.fixed => fixed.count,
+            _ => 0,
+        };
+        self.fixed = frame.fixed;
         // EngineVertex consists of seven packed vec4<f32> slots with no padding.
-        queue.write_buffer(vertices, 0, unsafe { initialized_bytes(frame.vertices) });
+        if resident < frame.vertices.len() {
+            queue.write_buffer(
+                vertices,
+                (resident * size_of::<EngineVertex>()) as u64,
+                unsafe { initialized_bytes(&frame.vertices[resident..]) },
+            );
+        }
         queue.write_buffer(&self.uniforms, 0, unsafe {
             initialized_bytes(&frame.uniforms())
         });
 
+        let cutout = frame.maps.as_ref().is_some_and(|maps| maps.aux.is_some());
+        let effects = frame.debug_view == 0 && !frame.effects.is_empty();
         if frame.scene.shadow_size > 0 {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Relay directional shadow"),
@@ -283,11 +359,15 @@ impl WorldRenderer {
                 )),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.shadow);
+            pass.set_pipeline(if cutout {
+                &self.shadow
+            } else {
+                &self.shadow_opaque
+            });
             pass.set_bind_group(0, &self.scene, &[]);
             pass.set_bind_group(1, &self.material, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..vertex_bytes));
-            pass.draw(0..frame.scene.vertex_count, 0..1);
+            draw_ranges(&mut pass, frame.shadow_ranges, frame.scene.vertex_count);
         }
 
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -303,17 +383,202 @@ impl WorldRenderer {
             })],
             depth_stencil_attachment: Some(depth_attachment(
                 &self.depth.as_ref().unwrap().view,
-                StoreOp::Discard,
+                if effects {
+                    StoreOp::Store
+                } else {
+                    StoreOp::Discard
+                },
             )),
             ..Default::default()
         });
-        pass.set_pipeline(&self.world);
+        pass.set_pipeline(if cutout {
+            &self.world
+        } else {
+            &self.world_opaque
+        });
         pass.set_bind_group(0, &self.scene, &[]);
         pass.set_bind_group(1, &self.material, &[]);
         pass.set_bind_group(2, &self.shadow_depth.1, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..vertex_bytes));
-        pass.draw(0..frame.scene.vertex_count, 0..1);
+        draw_ranges(&mut pass, frame.view_ranges, frame.scene.vertex_count);
+        drop(pass);
+        if effects {
+            let depth = &self.depth.as_ref().unwrap().view;
+            self.effects
+                .draw(device, queue, encoder, target, depth, size, frame);
+        }
         Ok(())
+    }
+}
+
+impl EffectRenderer {
+    fn new(device: &Device, format: TextureFormat) -> Self {
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Relay effect layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(size_of::<[f32; 24]>() as u64),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Relay effect shaders"),
+            source: ShaderSource::Wgsl(include_str!("windows_effects.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Relay effect pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Relay effect pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("effect_vertex"),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: size_of::<Effect>() as u64,
+                    step_mode: VertexStepMode::Instance,
+                    attributes: &EFFECT_ATTRIBUTES,
+                })],
+                compilation_options: Default::default(),
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("effect_fragment"),
+                // The shader outputs premultiplied light with its own opacity,
+                // so adding and blending over share one pipeline.
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniforms = device.create_buffer(&BufferDescriptor {
+            label: Some("Relay effect uniforms"),
+            size: size_of::<[f32; 24]>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipeline,
+            layout,
+            uniforms,
+            instances: None,
+            bind: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        depth: &TextureView,
+        [width, height]: [u32; 2],
+        frame: &WorldFrame<'_>,
+    ) {
+        let bytes = size_of_val(frame.effects) as u64;
+        if self
+            .instances
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < bytes)
+        {
+            self.instances = Some(device.create_buffer(&BufferDescriptor {
+                label: Some("Relay effect instances"),
+                size: bytes.next_power_of_two().max(4096),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let instances = self.instances.as_ref().unwrap();
+        // Effect consists of sixteen f32 values with no padding.
+        queue.write_buffer(instances, 0, unsafe { initialized_bytes(frame.effects) });
+        queue.write_buffer(&self.uniforms, 0, unsafe {
+            initialized_bytes(&frame.scene.effect_view(width, height))
+        });
+        let bind = self.bind.get_or_insert_with(|| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Relay effect inputs"),
+                layout: &self.layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniforms.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(depth),
+                    },
+                ],
+            })
+        });
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Relay effect pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &*bind, &[]);
+        pass.set_vertex_buffer(0, instances.slice(..bytes));
+        pass.draw(0..4, 0..frame.effects.len() as u32);
+    }
+}
+
+fn draw_ranges(pass: &mut RenderPass<'_>, ranges: Option<&[DrawRange]>, vertices: u32) {
+    let all = [DrawRange {
+        first: 0,
+        count: vertices,
+    }];
+    for range in ranges.unwrap_or(&all) {
+        pass.draw(range.first..range.first + range.count, 0..1);
+    }
+}
+
+/// Pushes casters away from the light so that a surface does not shadow itself.
+/// The Metal renderer uses the same slope and limit.
+fn shadow_bias(can_clamp: bool) -> DepthBiasState {
+    DepthBiasState {
+        constant: 0,
+        slope_scale: 1.0,
+        clamp: if can_clamp { 0.002 } else { 0.0 },
     }
 }
 
@@ -322,6 +587,8 @@ fn pipeline(
     shader: &ShaderModule,
     groups: &[&BindGroupLayout],
     format: Option<TextureFormat>,
+    fragment: Option<&str>,
+    bias: DepthBiasState,
 ) -> RenderPipeline {
     let groups: Vec<_> = groups.iter().map(|group| Some(*group)).collect();
     let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -358,16 +625,12 @@ fn pipeline(
             depth_write_enabled: Some(true),
             depth_compare: Some(CompareFunction::LessEqual),
             stencil: Default::default(),
-            bias: Default::default(),
+            bias,
         }),
         multisample: Default::default(),
-        fragment: Some(FragmentState {
+        fragment: fragment.map(|entry| FragmentState {
             module: shader,
-            entry_point: Some(if world {
-                "world_fragment"
-            } else {
-                "shadow_fragment"
-            }),
+            entry_point: Some(entry),
             targets: targets.as_slice(),
             compilation_options: Default::default(),
         }),

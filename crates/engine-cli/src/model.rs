@@ -324,6 +324,7 @@ impl Application for Preview {
             world: Some((&self.frame, self.builder.vertices())),
             surface: self.asset.maps.as_ref(),
             environment: self.asset.environment.as_ref(),
+            ..Default::default()
         }
     }
 }

@@ -83,7 +83,7 @@ _Static_assert(COUNTER_OFFSET + GPU_MARKER_COUNT * sizeof(GpuReport) <= IMAGE_DE
 _Static_assert(SAMPLER_DESCRIPTOR_OFFSET + SAMPLER_COUNT * sizeof(DkSamplerDescriptor) <=
                DK_MEMBLOCK_ALIGNMENT, "sampler capacity");
 _Static_assert(sizeof(EngineVertex) == 112 && sizeof(EngineScene) == 272 &&
-               sizeof(EngineFrame) == 376, "engine graphics ABI");
+               sizeof(EngineFrame) == 424, "engine graphics ABI");
 _Static_assert(offsetof(EngineVertex, normal) == 16 && offsetof(EngineVertex, albedo) == 32 &&
                offsetof(EngineVertex, tangent) == 48 && offsetof(EngineVertex, uv) == 64 &&
                offsetof(EngineVertex, uv_rect) == 80 && offsetof(EngineVertex, emission) == 96,

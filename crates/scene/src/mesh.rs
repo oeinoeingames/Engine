@@ -376,6 +376,7 @@ pub struct SceneBuilder {
     frame: EngineScene,
     vertices: Vec<EngineVertex>,
     normal_palette: Vec<Mat4>,
+    posed: Vec<EngineVertex>,
 }
 
 impl SceneBuilder {
@@ -448,74 +449,104 @@ impl SceneBuilder {
             self.normal_palette
                 .extend(palette.iter().copied().map(Mat4::normal_matrix));
         }
-        for indices in mesh.indices.as_chunks::<3>().0 {
-            let mut triangle =
-                indices.map(|index| mesh.morph(index as usize, instance.morph_weights));
-            if let Some(map) = instance.normal_map {
-                perturb_normals(&mut triangle, map);
+        let palette = skin.map(|(weights, palette)| (weights, palette, &self.normal_palette));
+        let pose = |mut vertex: Vertex, index: usize| {
+            if let Some((weights, palette, normals)) = palette {
+                (vertex.position, vertex.normal) =
+                    weights[index].deform(vertex.position, vertex.normal, palette, normals);
             }
-            for (vertex, &index) in triangle.iter_mut().zip(indices) {
-                if let Some((weights, palette)) = skin {
-                    (vertex.position, vertex.normal) = weights[index as usize].deform(
-                        vertex.position,
-                        vertex.normal,
-                        palette,
-                        &self.normal_palette,
-                    );
-                }
-                vertex.position = instance.transform.transform_point(vertex.position);
-                vertex.normal = normal_matrix
-                    .transform_vector(vertex.normal)
-                    .normalize_or(Vec3::Y);
-            }
-            let mut order = *indices;
-            if reverse {
-                triangle.swap(1, 2);
-                order.swap(1, 2);
-            }
-            let basis = instance.mapped.then(|| tangent_basis(triangle)).flatten();
-            self.vertices.extend([0, 1, 2].map(|corner| {
-                let vertex = triangle[corner];
-                let tint = mesh
-                    .colors
-                    .get(order[corner] as usize)
-                    .map_or(Vec3::ONE, |&c| c.into());
-                let (tangent, handedness) = basis.map_or((Vec3::ZERO, 0.), |(t, b)| {
-                    let n = vertex.normal;
-                    let t = (t - n * n.dot(t)).normalize_or(Vec3::ZERO);
-                    let sign = if t == Vec3::ZERO {
-                        0.
-                    } else if n.cross(t).dot(b) < 0. {
-                        -1.
-                    } else {
-                        1.
-                    };
-                    (t, sign)
-                });
-                EngineVertex {
-                    position: vertex.position.to_array(),
-                    normal: vertex.normal.to_array(),
-                    roughness: instance.material.roughness.clamp(0.0, 1.0),
-                    metallic: instance.material.metallic.clamp(0.0, 1.0),
-                    albedo: (instance.material.albedo.max(Vec3::ZERO) * tint).to_array(),
-                    emissive: instance.material.emissive.max(0.0),
-                    tangent: tangent.to_array(),
-                    handedness,
-                    uv: [vertex.uv.0, vertex.uv.1],
-                    mapped: match (instance.mapped, instance.uv_rect, instance.clamp_uv) {
-                        (false, _, _) => 0.,
-                        (true, None, _) => 1.,
-                        (true, Some(_), false) if instance.packed_ao => 4.,
-                        (true, Some(_), true) if instance.packed_ao => 5.,
-                        (true, Some(_), false) => 2.,
-                        (true, Some(_), true) => 3.,
-                    },
-                    uv_rect: instance.uv_rect.unwrap_or([0., 0., 1., 1.]),
-                    emission: instance.emission.max(Vec3::ZERO).to_array(),
-                    alpha_cutoff: instance.alpha_cutoff.clamp(0., 1.),
-                    occlusion: instance.occlusion.clamp(0., 1.),
-                }
+            vertex.position = instance.transform.transform_point(vertex.position);
+            vertex.normal = normal_matrix
+                .transform_vector(vertex.normal)
+                .normalize_or(Vec3::Y);
+            vertex
+        };
+        let albedo = instance.material.albedo.max(Vec3::ZERO);
+        let shared = EngineVertex {
+            roughness: instance.material.roughness.clamp(0.0, 1.0),
+            metallic: instance.material.metallic.clamp(0.0, 1.0),
+            albedo: albedo.to_array(),
+            emissive: instance.material.emissive.max(0.0),
+            mapped: match (instance.mapped, instance.uv_rect, instance.clamp_uv) {
+                (false, _, _) => 0.,
+                (true, None, _) => 1.,
+                (true, Some(_), false) if instance.packed_ao => 4.,
+                (true, Some(_), true) if instance.packed_ao => 5.,
+                (true, Some(_), false) => 2.,
+                (true, Some(_), true) => 3.,
+            },
+            uv_rect: instance.uv_rect.unwrap_or([0., 0., 1., 1.]),
+            emission: instance.emission.max(Vec3::ZERO).to_array(),
+            alpha_cutoff: instance.alpha_cutoff.clamp(0., 1.),
+            occlusion: instance.occlusion.clamp(0., 1.),
+            ..EngineVertex::default()
+        };
+        let finish = |vertex: Vertex, index: usize| EngineVertex {
+            position: vertex.position.to_array(),
+            normal: vertex.normal.to_array(),
+            uv: [vertex.uv.0, vertex.uv.1],
+            albedo: mesh.colors.get(index).map_or(shared.albedo, |&tint| {
+                (albedo * Vec3::from(tint)).to_array()
+            }),
+            ..shared
+        };
+        // Triangles share vertices, so finish each vertex once and copy it.
+        // Normal maps change a vertex per triangle and cannot share the result.
+        self.posed.clear();
+        if instance.normal_map.is_none() {
+            self.posed.extend((0..mesh.vertices.len()).map(|index| {
+                finish(
+                    pose(mesh.morph(index, instance.morph_weights), index),
+                    index,
+                )
             }));
+        }
+        self.vertices.reserve(mesh.indices.len());
+        for indices in mesh.indices.as_chunks::<3>().0 {
+            let mut order = indices.map(|index| index as usize);
+            let mut triangle = if let Some(map) = instance.normal_map {
+                let mut triangle = order.map(|index| mesh.morph(index, instance.morph_weights));
+                perturb_normals(&mut triangle, map);
+                core::array::from_fn(|corner| {
+                    finish(pose(triangle[corner], order[corner]), order[corner])
+                })
+            } else {
+                if reverse {
+                    order.swap(1, 2);
+                }
+                if !instance.mapped {
+                    for index in order {
+                        self.vertices.push(self.posed[index]);
+                    }
+                    continue;
+                }
+                order.map(|index| self.posed[index])
+            };
+            if reverse && instance.normal_map.is_some() {
+                triangle.swap(1, 2);
+            }
+            if instance.mapped {
+                let corners = triangle.map(|vertex| Vertex {
+                    position: vertex.position.into(),
+                    normal: vertex.normal.into(),
+                    uv: Vec2(vertex.uv[0], vertex.uv[1]),
+                });
+                if let Some((t, b)) = tangent_basis(corners) {
+                    for (out, corner) in triangle.iter_mut().zip(corners) {
+                        let n = corner.normal;
+                        let t = (t - n * n.dot(t)).normalize_or(Vec3::ZERO);
+                        out.tangent = t.to_array();
+                        out.handedness = if t == Vec3::ZERO {
+                            0.
+                        } else if n.cross(t).dot(b) < 0. {
+                            -1.
+                        } else {
+                            1.
+                        };
+                    }
+                }
+            }
+            self.vertices.extend_from_slice(&triangle);
         }
     }
 
@@ -541,6 +572,7 @@ impl SceneBuilder {
     pub fn resident_bytes(&self) -> usize {
         self.vertices.capacity() * size_of::<EngineVertex>()
             + self.normal_palette.capacity() * size_of::<Mat4>()
+            + self.posed.capacity() * size_of::<EngineVertex>()
     }
 }
 

@@ -169,6 +169,7 @@ impl Game for SignalRun {
                 surface: Some(stage.surface_maps()),
                 environment: None,
                 overlay: None,
+                ..Default::default()
             }
         } else {
             engine::host::Picture::default()

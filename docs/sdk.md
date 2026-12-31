@@ -57,6 +57,33 @@ assert_eq!(world.get::<Position>(player).unwrap().0, 2.0);
 
 `PhysicsWorld`는 강체, 관절, 여러 도형의 질의, 캡슐 캐릭터와 전투 판정을 지원한다. 기존 정적 박스 레이와 이동 AABB도 그대로 쓸 수 있다. 시뮬레이션과 충돌 검사는 고정 틱에서 실행한다. 사용법은 [물리](physics.md)에 있다. 음원 가림과 렌더링에 같은 벽의 경계를 사용한 예제는 `Stage::speaker`에 있다.
 
+## 빛과 후광
+
+`Picture::effects`에 `scene::Effect` 목록을 넣으면 3D 장면과 UI 사이에 부드러운 빛을 그린다. `Effect::glow`는 카메라를 향한 원, `Effect::line`은 선이다. 월드 좌표와 월드 단위 반지름을 쓰고, 앞을 가린 물체 뒤에서는 `softness` 거리에 걸쳐 옅어진다. `opacity`가 0이면 빛을 더하고 1이면 색을 덮는다. 톤 매핑이 끝난 화면에 섞으므로 `color`는 sRGB다.
+
+현재 macOS와 Windows가 그린다. 웹과 Switch는 목록을 무시하므로 `engine::host::EFFECTS`가 거짓이면 게임이 캔버스 등에 직접 그려야 한다. 캔버스에 큰 빛을 칠하는 비용은 창의 픽셀 수에 비례하므로 `EFFECTS`가 참일 때는 이 목록을 쓴다. CPU 검사 화면, 프레임 덤프와 Windows의 오프스크린 캡처에는 효과가 나오지 않는다.
+
+## 정점이 많은 장면
+
+macOS와 Windows는 정점을 384개씩 묶어 카메라와 그림자 범위를 벗어난 묶음을 그리지 않는다. 게임이 따로 할 일은 없지만, 가까이 있는 삼각형을 이어서 넣을수록 더 많이 건너뛴다.
+
+지형처럼 매 프레임 같은 정점은 `Picture::world` 정점 목록의 맨 앞에 모으고 `Picture::fixed`에 개수와 키를 넣는다. 렌더러는 이 부분을 GPU에 남겨 두고 나머지만 업로드한다. 그중 하나라도 바꾸면 키도 바꿔야 한다. 키가 그대로면 이전 모양이 계속 보인다.
+
+```rust,ignore
+use engine::host::Picture;
+use engine::scene::{EngineScene, EngineVertex, FixedVertices};
+
+fn picture<'a>(scene: &'a EngineScene, vertices: &'a [EngineVertex], terrain: usize) -> Picture<'a> {
+    Picture {
+        world: Some((scene, vertices)),
+        fixed: Some(FixedVertices { key: 1, count: terrain }),
+        ..Default::default()
+    }
+}
+```
+
+`SurfaceMaps`에 aux 맵이 없으면 픽셀을 버리지 않는 셰이더를 써서 가려진 픽셀의 조명 계산을 줄인다. 투명한 구멍이 필요한 장면에만 aux 맵을 넣는다.
+
 ## 안티앨리어싱
 
 게임의 그래픽 프리셋과 독립적으로 3D 장면의 안티앨리어싱을 바꿀 수 있다. `3d` 기능이 켜진 게임은 시작할 때 `app.world`에서, 실행 중에는 `Game::tick`에 전달된 `world`에서 호출한다. 다음 렌더링부터 적용되고 다시 호출할 때까지 유지된다.
@@ -168,7 +195,7 @@ Windows와 macOS에서 `Game::cursor()`를 구현하면 활성 게임 창의 커
 - `Budget::adaptive`는 물리 메모리 절반과 8GiB 중 작은 값을 상한으로 정한다. 기기 정보를 알 수 없으면 2,048MiB로 시작한다. 명시한 `budget_mib`는 고정 상한이다. Switch에서는 사용 가능한 힙 크기로 한 번 더 제한한다.
 - 기본 안전 여유는 3/16이다. `Cache<T>`는 바이트 단위 LRU이고 필수 항목을 고정할 수 있다. 경고 시 캐시 목표를 절반으로, 심각한 압박에서는 0으로 낮춘다. 여유가 5회 연속 확인될 때만 상한을 단계적으로 늘린다. Night Relay는 1초 간격으로 표본을 읽고 사용하지 않는 배경과 장면을 반환한다.
 - `FrameArena`는 프레임마다 초기화할 수 있는 임시 버퍼다. `Jobs::for_each_chunk`는 데스크톱에서 최대 8개의 작업자로 분할하고 프리스탠딩 환경에서는 호출 스레드에서 순서대로 처리한다.
-- [호스트 ABI 7](../include/engine_host.h)의 64비트 크기는 EngineVertex 112, EngineScene 272, EngineFrame 376, EngineOptions 96, EngineStats 104, EngineSample 192바이트다. 호스트는 다음 `update` 전에 게임이 빌려준 그림과 정점을 소비하거나 복사한다. `will_present`가 거짓이면 입력과 오디오를 진행하고 표본을 새로 만들지 않는다. 오디오 컨텍스트는 별도로 유지하고 두 콜백을 정지한 뒤 제어를 반환한다.
+- [호스트 ABI 8](../include/engine_host.h)의 64비트 크기는 EngineVertex 112, EngineScene 272, EngineEffect 64, EngineFrame 392, EngineOptions 96, EngineStats 104, EngineSample 192바이트다. 호스트는 다음 `update` 전에 게임이 빌려준 그림과 정점을 소비하거나 복사한다. `will_present`가 거짓이면 입력과 오디오를 진행하고 표본을 새로 만들지 않는다. 오디오 컨텍스트는 별도로 유지하고 두 콜백을 정지한 뒤 제어를 반환한다.
 - 메모리 상한 검사, 추정 작업 집합, 실제 프로세스·GPU 표본은 서로 역할이 다르다. 공유 메모리의 프로세스 값과 GPU 값을 합산해 사용량을 계산하지 않는다. 외부 Rust 게임이 직접 할당한 메모리를 강제로 회수하지는 않는다.
 
 ## 게임별 서비스

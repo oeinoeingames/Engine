@@ -25,7 +25,12 @@ typedef struct TestRun {
     enum MaterialTest material;
     const uint16_t *environment;
     float envYaw;
+    const EngineEffect *effects;
+    uint32_t effectCount;
     EngineVertex vertices[12];
+    uint32_t fixed;
+    const EngineRange *viewRanges, *shadowRanges;
+    uint32_t viewRangeCount, shadowRangeCount;
 } TestRun;
 
 static const uint8_t Overlay[] = {
@@ -151,6 +156,14 @@ static int32_t update(void *user, uint64_t now, const EngineEvent *events,
     if (test->material == MaterialBright) {
         for (NSUInteger i = 6; i < 12; ++i) test->vertices[i].emission[0] = 5.0f;
     }
+    frame->fixed_vertices = test->fixed;
+    frame->fixed_key = test->fixed ? 7 : 0;
+    frame->view_ranges = test->viewRanges;
+    frame->view_range_count = test->viewRangeCount;
+    frame->shadow_ranges = test->shadowRanges;
+    frame->shadow_range_count = test->shadowRangeCount;
+    frame->effects = test->effects;
+    frame->effect_count = test->effectCount;
     return 1;
 }
 
@@ -345,6 +358,79 @@ static void test_materials(NSString *directory, NSString *unoccluded) {
     printf("cutout removed block and its shadow. Atlas repeat G=%u and clamp B=%u\n", repeat.g, clamp.b);
 }
 
+// The block sits at depth 0.35 and the ground at 0.65. The projection is the
+// identity, so a disc at 0.5 is behind the block and in front of the ground.
+static void test_effects(NSString *directory) {
+    EngineEffect effects[] = {
+        {.start = {0.2f, 0, 0.5f}, .end = {0.2f, 0, 0.5f}, .radius = 0.5f, .intensity = 1,
+         .color = {0, 0, 1}, .opacity = 1, .softness = 0.05f},
+        {.start = {-0.8f, -0.6f, 0.5f}, .end = {0.8f, -0.6f, 0.5f}, .radius = 0.1f, .intensity = 1,
+         .color = {0, 0, 1}, .softness = 0.05f},
+    };
+    NSString *path = [directory stringByAppendingPathComponent:@"effects-off.png"];
+    EngineSample sample = {0};
+    EngineOptions options = {.capture_path = path.fileSystemRepresentation, .samples = &sample, .sample_capacity = 1};
+    fixture((TestRun){.world = YES}, options);
+    Pixel block = read_pixel(path, 70, 36), ground = read_pixel(path, 80, 36), line = read_pixel(path, 63, 58);
+    uint64_t draws = sample.draws;
+    // Off, FXAA and MSAA reach depth through different attachments.
+    for (int mode = 0; mode < 3; ++mode) {
+        NSData *combined = nil;
+        for (uint32_t split = 0; split < 2; ++split) {
+            path = [directory stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"effects-%d-%u.png", mode, split]];
+            options.capture_path = path.fileSystemRepresentation;
+            options.split_passes = split;
+            fixture((TestRun){.world = YES, .fxaa = mode == 1, .msaa = mode == 2,
+                              .effects = effects, .effectCount = 2}, options);
+            assert(sample.draws == draws + 1 + (mode == 1));
+            Pixel hidden = read_pixel(path, 70, 36), lit = read_pixel(path, 80, 36);
+            Pixel added = read_pixel(path, 63, 58), ui = read_pixel(path, 5, 5);
+            assert(abs((int)hidden.b - block.b) <= 2 && abs((int)hidden.r - block.r) <= 2);
+            assert(lit.b > ground.b + 40 && lit.r + 10 < ground.r);
+            assert(added.b > line.b + 40 && abs((int)added.r - line.r) <= 2);
+            assert(!ui.r && ui.g == 255 && ui.b == 255);
+            NSData *bytes = [NSData dataWithContentsOfFile:path];
+            assert(!split || [bytes isEqual:combined]);
+            combined = bytes;
+        }
+    }
+    puts("effects: hidden by the block, blended and added over the ground, below the overlay");
+}
+
+static void test_ranges(NSString *directory, NSString *shadow, NSString *lit) {
+    static const EngineRange all[] = {{0, 6}, {6, 6}}, ground[] = {{0, 6}};
+    // Runs that cover everything and kept vertices must not change a pixel.
+    TestRun run = {.world = YES, .shadow = YES, .fixed = 6, .viewRanges = all, .viewRangeCount = 2,
+                   .shadowRanges = all, .shadowRangeCount = 2};
+    NSString *path = capture(run, directory, @"ranges.png");
+    assert([[NSData dataWithContentsOfFile:path] isEqual:[NSData dataWithContentsOfFile:shadow]]);
+    // The camera and shadow lists are independent.
+    run.viewRanges = ground;
+    run.viewRangeCount = 1;
+    path = capture(run, directory, @"ranges-shadow-only.png");
+    Pixel block = read_pixel(shadow, 63, 36), open = read_pixel(path, 63, 36);
+    assert(block.b > block.r && open.r > open.b);
+    Pixel cast = read_pixel(path, 83, 36), bright = read_pixel(lit, 83, 36);
+    assert(cast.r + 30 < bright.r);
+    // Later frames upload only the vertices that can change.
+    EngineSample samples[4] = {0};
+    path = [directory stringByAppendingPathComponent:@"ranges-upload.png"];
+    EngineOptions options = {.capture_path = path.fileSystemRepresentation, .samples = samples,
+                             .sample_capacity = 4, .max_frames = 4};
+    run.viewRanges = NULL;
+    fixture(run, options);
+    assert(samples[0].upload_bytes - samples[3].upload_bytes >= 6 * sizeof(EngineVertex));
+    // Runs outside the vertex buffer are refused.
+    static const EngineRange outside[] = {{6, 9}};
+    TestRun bad = {.world = YES, .viewRanges = outside, .viewRangeCount = 1};
+    EngineApp app = {.abi = ENGINE_ABI, .size = sizeof(app), .game = &bad, .update = update};
+    EngineOptions once = {.width = Width, .height = Height, .max_frames = 1, .offscreen = 1};
+    EngineStats stats;
+    assert(engine_host_run(&app, &once, &stats) < 0);
+    puts("ranges: same picture, separate shadow list, fixed vertices uploaded once per slot");
+}
+
 static void fill_environment(_Float16 *atlas) {
     for (unsigned i = 0; i < 6; ++i) {
         unsigned w = 64 >> i, h = 32 >> i, top = 64 - 2 * h;
@@ -534,6 +620,8 @@ int main(int argc, const char *argv[]) {
         test_shadow(shadow, lit);
         test_profile(directory, shadow);
         test_materials(directory, lit);
+        test_effects(directory);
+        test_ranges(directory, shadow, lit);
         test_environment(directory);
         test_debug_views(directory);
         test_hdr(directory);

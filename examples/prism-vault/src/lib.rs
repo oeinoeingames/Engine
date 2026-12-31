@@ -477,6 +477,7 @@ impl Game for PrismVault {
             surface: self.vault.surfaces.maps.as_ref(),
             environment: self.vault.surfaces.environment.as_ref(),
             overlay: None,
+            ..Default::default()
         }
     }
 

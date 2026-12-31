@@ -29,6 +29,8 @@ cc -Wall -Wextra -Werror -std=gnu11 tests/network.c platform/switch/network.c -o
 python3 -m unittest discover -s tests -v
 if [ "$(uname -s)" = Darwin ]; then
     MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 platform/macos/test.sh .local/host-proof
+    # The renderer that ships on Windows, run on this Mac's GPU.
+    cargo test --locked --manifest-path tests/render/Cargo.toml
 fi
 cargo build --locked --release -p engine-cli
 target/release/engine test --project examples/signal-run --headless --record "$scratch"/sdk-trace.json --json

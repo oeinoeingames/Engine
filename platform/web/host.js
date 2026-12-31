@@ -1,6 +1,6 @@
 // Browser implementation of include/engine_host.h for wasm32-unknown-unknown.
 // One start() call owns one canvas and one WebAssembly instance.
-const ABI = 7, RATE = 48000, MAX_INPUTS = 64, EVENT_BYTES = 16, FRAME_BYTES = 352;
+const ABI = 8, RATE = 48000, MAX_INPUTS = 64, EVENT_BYTES = 16, FRAME_BYTES = 392;
 const MAX_BLOCK = 1024;
 const A = {
     LANE_0: 0, CONFIRM: 4, BACK: 5, PAUSE: 6, TOGGLE_STAGE: 7, QUIT: 8, SUSPEND: 9, RESUME: 10,

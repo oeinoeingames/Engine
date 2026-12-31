@@ -166,6 +166,9 @@ impl<'a> View<'a> {
                 .stage
                 .as_ref()
                 .map(|stage| (&self.packet, stage.vertices())),
+            #[cfg(feature = "3d")]
+            effects: &[],
+            fixed: None,
         }
     }
     pub fn bytes(&self) -> usize {

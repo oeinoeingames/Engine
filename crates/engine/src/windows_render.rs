@@ -210,6 +210,30 @@ fn rgba_len(width: u32, height: u32) -> Result<usize, String> {
         .ok_or_else(|| format!("invalid frame dimensions {width}x{height}"))
 }
 
+/// `None` draws every vertex.
+#[cfg(feature = "3d")]
+unsafe fn ranges<'a>(
+    data: *const c_void,
+    count: u32,
+    vertices: u32,
+) -> Result<Option<&'a [scene::DrawRange]>, String> {
+    if data.is_null() {
+        return Ok(None);
+    }
+    let ranges =
+        unsafe { slice::from_raw_parts(data.cast::<scene::DrawRange>(), count as usize) };
+    let inside = |range: &scene::DrawRange| {
+        range
+            .first
+            .checked_add(range.count)
+            .is_some_and(|end| end <= vertices)
+    };
+    if !ranges.iter().all(inside) {
+        return Err("invalid draw range".into());
+    }
+    Ok(Some(ranges))
+}
+
 #[cfg(feature = "3d")]
 unsafe fn world_frame(
     frame: &Frame,
@@ -225,6 +249,36 @@ unsafe fn world_frame(
         return Err("invalid directional shadow size".into());
     }
     let vertices = unsafe { slice::from_raw_parts(scene.vertices, scene.vertex_count as usize) };
+    let count = frame.effect_count as usize;
+    if count > super::MAX_EFFECTS || (count > 0 && frame.effects.is_null()) {
+        return Err("invalid effect list".into());
+    }
+    let effects = if count == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(frame.effects.cast::<scene::Effect>(), count) }
+    };
+    let view_ranges = unsafe {
+        ranges(
+            frame.view_ranges,
+            frame.view_range_count,
+            scene.vertex_count,
+        )?
+    };
+    let shadow_ranges = unsafe {
+        ranges(
+            frame.shadow_ranges,
+            frame.shadow_range_count,
+            scene.vertex_count,
+        )?
+    };
+    let fixed = (frame.fixed_vertices > 0).then_some(scene::FixedVertices {
+        key: frame.fixed_key,
+        count: frame.fixed_vertices as usize,
+    });
+    if fixed.is_some_and(|fixed| fixed.count > vertices.len()) {
+        return Err("invalid fixed vertex count".into());
+    }
     let maps = if frame.surface_color.is_null() {
         None
     } else {
@@ -271,6 +325,10 @@ unsafe fn world_frame(
         vertices,
         maps,
         environment,
+        effects,
+        view_ranges,
+        shadow_ranges,
+        fixed,
         exposure_ev,
         debug_view,
     })

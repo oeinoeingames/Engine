@@ -155,6 +155,7 @@ impl Game for PhysicsLab {
             surface: None,
             environment: None,
             overlay: None,
+            ..Default::default()
         }
     }
 

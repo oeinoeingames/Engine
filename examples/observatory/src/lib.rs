@@ -222,6 +222,7 @@ impl Game for Observatory {
                 self.asset.environment.as_ref()
             },
             overlay: None,
+            ..Default::default()
         }
     }
     fn draw(&self, _: &World, _: f32, canvas: &mut Canvas) {

@@ -1,0 +1,25 @@
+# Kept out of the main workspace so that wgpu is built only for these checks.
+[package]
+name = "render-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+scene = { path = "../../crates/scene" }
+pollster = "1"
+png = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "vulkan-portability", "wgsl"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+codegen-units = 1
+
+[workspace]

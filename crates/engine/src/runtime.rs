@@ -654,6 +654,7 @@ mod tests {
                     world: Some((&self.1, self.0.vertices())),
                     surface: Some(self.0.surface_maps()),
                     environment: None,
+                    ..Default::default()
                 }
             }
         }

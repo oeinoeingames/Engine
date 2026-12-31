@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define ENGINE_ABI 7
+#define ENGINE_ABI 8
 #define ENGINE_SAMPLE_RATE 48000
 #define ENGINE_MAX_INPUTS 64
 enum EngineAction {
@@ -73,6 +73,18 @@ typedef struct EnginePointLight {
     float position[3], radius;
     float color[3], intensity;
 } EnginePointLight;
+/* Glow drawn over the lit world and below the overlay. Equal start and end make
+   a disc facing the camera, otherwise a flat-ended line. Coverage is
+   intensity * (1 - distance / radius)^2. Metal, Vulkan and Direct3D 12 only, other hosts ignore it. */
+typedef struct EngineEffect {
+    float start[3], radius; /* world units */
+    float end[3], intensity;
+    float color[3], opacity; /* sRGB. opacity 0 adds light, 1 blends over */
+    float softness; /* world units over which a nearer surface hides it */
+    float min_screen, max_screen; /* radius limits / frame height, 0 max = none */
+    float reserved;
+} EngineEffect;
+#define ENGINE_MAX_EFFECTS 65536
 enum EngineAntiAliasing { ENGINE_AA_OFF=0, ENGINE_AA_FXAA=1, ENGINE_AA_MSAA_2X=2, ENGINE_AA_MSAA_4X=4 };
 typedef struct EngineScene {
     const EngineVertex *vertices;
@@ -85,6 +97,8 @@ typedef struct EngineScene {
     float clear_rgb[3], pad; /* sRGB */
     EnginePointLight points[2];
 } EngineScene;
+/* A run of whole triangles in EngineScene.vertices. */
+typedef struct EngineRange { uint32_t first, count; } EngineRange;
 typedef struct EngineFrame {
     /* RGBA8 straight-alpha sRGB, tightly packed top-left, nearest overlay, may be null.
        Pointers remain valid until next update. Composite after optional 3D pass. */
@@ -104,6 +118,16 @@ typedef struct EngineFrame {
     uint32_t env_width, env_height; /* base image, w = 2*h */
     uint64_t env_key;
     float env_intensity, env_yaw; /* linear scale, radians */
+    const EngineEffect *effects; /* drawn in order, only with a 3D pass */
+    uint32_t effect_count;
+    /* Leading vertices that keep their contents while the key and count stay the
+       same. A renderer that still holds them can skip their upload. */
+    uint32_t fixed_vertices;
+    /* Runs that may reach the camera or the shadow map, in vertex order.
+       A null pointer means every vertex. */
+    const EngineRange *view_ranges, *shadow_ranges;
+    uint32_t view_range_count, shadow_range_count;
+    uint64_t fixed_key;
 } EngineFrame;
 typedef struct EngineApp {
     uint32_t abi, size;
