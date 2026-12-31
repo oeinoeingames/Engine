@@ -781,7 +781,7 @@ mod native {
         {
             use core::mem::offset_of;
             assert!(size_of::<EngineScene>() == 268);
-            assert!(size_of::<Frame>() == 392);
+            assert!(size_of::<Frame>() == 408);
             assert!(offset_of!(Frame, scene) == 12);
             assert!(offset_of!(Frame, surface_color) == 296);
             assert!(offset_of!(Frame, surface_key) == 312);
