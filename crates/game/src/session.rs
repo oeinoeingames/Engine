@@ -237,6 +237,17 @@ impl<'a> Session<'a> {
             None => crate::view::RenderSettings::Available,
         }
     }
+    /// Show a silent video behind the notes, timed by the song. Returns false,
+    /// and keeps the still background, without graphics or a usable decoder.
+    pub fn set_video(&mut self, path: &core::ffi::CStr) -> bool {
+        self.view.as_mut().is_some_and(|view| view.set_video(path))
+    }
+    /// Show frame timing and decoder figures at the top of the screen.
+    pub fn set_frame_graph(&mut self, enabled: bool) {
+        if let Some(view) = &mut self.view {
+            view.set_frame_graph(enabled);
+        }
+    }
     pub fn draw(&mut self) {
         let settings = self.render_settings();
         if let Some(view) = &mut self.view {
@@ -508,6 +519,9 @@ impl Application for Session<'_> {
             return flow;
         }
         if flow == Flow::Present {
+            if let Some(view) = &mut self.view {
+                view.record_frame(now_ns);
+            }
             let simulation_ns = timer.elapsed_ns().saturating_sub(self.stream_ns);
             let resources = Timer::start(enabled);
             if self

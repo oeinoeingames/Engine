@@ -24,6 +24,10 @@ endif
 ifeq ($(FLAT),1)
 override BUILD := $(BUILD)-flat
 endif
+# VIDEO=file.mp4 links the FFmpeg decoder and packs the file into RomFS.
+ifneq ($(strip $(VIDEO)),)
+override BUILD := $(BUILD)-video
+endif
 
 APP_TITLE := Night Relay$(if $(filter 1,$(CHECK)), Check,)
 APP_AUTHOR := Night Relay
@@ -37,9 +41,20 @@ ifeq ($(FLAT),1)
 CFLAGS += -DENGINE_2D_ONLY
 endif
 LDFLAGS := -specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(TARGET).map
-OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(GAME_INPUT) $(ZIG_OBJ)
+OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(BUILD)/video.o $(GAME_INPUT) $(ZIG_OBJ)
 LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 LIBS := -ldeko3d -lnx -lm
+ifneq ($(strip $(VIDEO)),)
+CFLAGS += -DENGINE_VIDEO
+# VIDEO_SOFTWARE=1 keeps decoding on the CPU, for comparison.
+ifeq ($(VIDEO_SOFTWARE),1)
+CFLAGS += -DENGINE_VIDEO_SOFTWARE
+BUILD := $(BUILD)-software
+endif
+OFILES += $(BUILD)/source_ffmpeg.o
+LIBS := -lavformat -lavcodec -lswscale -lswresample -lavutil -ldav1d -lbz2 -lz -llzma -lzstd \
+    -lmbedtls -lmbedx509 -lmbedcrypto $(LIBS)
+endif
 LD := $(CC)
 ROMFS := $(BUILD)/romfs
 NROFLAGS := --icon=$(APP_ICON) --nacp=$(TARGET).nacp --romfsdir=$(ROMFS)
@@ -76,6 +91,10 @@ $(BUILD)/%.o: %.c Makefile link-inputs
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/%.o: $(ROOT)/platform/video/%.c Makefile link-inputs
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
 # uam can emit different instruction schedules for identical sources.
 # Share one compiled binary per source, stage and compiler across NROs.
 $(ROMFS)/shaders/%.dksh: shaders/% link-inputs
@@ -102,6 +121,25 @@ sync-assets:
 	@rm -f $(ROMFS)/game.pak
 endif
 
+# OVERLAY=1 draws frame timing on screen, for measuring on the console.
+.PHONY: sync-overlay
+$(TARGET).nro: sync-overlay
+sync-overlay:
+ifeq ($(OVERLAY),1)
+	@mkdir -p $(ROMFS)
+	@echo 1 > $(ROMFS)/overlay
+else
+	@rm -f $(ROMFS)/overlay
+endif
+
+ifneq ($(strip $(VIDEO)),)
+.PHONY: sync-video
+$(TARGET).nro: sync-video
+sync-video: $(VIDEO)
+	@mkdir -p $(ROMFS)
+	@cmp -s "$<" "$(ROMFS)/video.mp4" || cp "$<" "$(ROMFS)/video.mp4"
+endif
+
 clean:
 	rm -rf $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf $(TARGET).map $(TARGET).lst
 
@@ -114,5 +152,5 @@ check-arm64: $(GAME_LIB)
 	@mkdir -p build-arm
 	python3 $(ROOT)/tests/arm_inputs.py > build-arm/arm_inputs.h
 	/usr/bin/gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I$(ROOT)/include -Ibuild-arm \
-	    $(ROOT)/tests/arm64_host.c network.c $(GAME_LIB) -lm -o build-arm/verify
+	    $(ROOT)/tests/arm64_host.c network.c $(ROOT)/platform/video/video.c $(GAME_LIB) -lm -o build-arm/verify
 	build-arm/verify $(if $(PAK),$(PAK),$(ROOT)/dist/game.pak) $(STAGE_PAK)

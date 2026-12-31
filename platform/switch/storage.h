@@ -9,6 +9,7 @@ int32_t engine_asset_at(uint64_t offset, uint8_t *data, uint32_t count);
 int32_t engine_asset_read(uint8_t *data, uint32_t capacity);
 void engine_assets_close(void);
 uint32_t engine_check_mode(void);
+uint32_t engine_overlay_mode(void);
 int32_t engine_metrics_write(const uint8_t *data, uint32_t count, uint32_t stage);
 uint32_t engine_record_mode(void);
 int32_t engine_record_write(const uint8_t *data, uint32_t count, uint32_t stage);

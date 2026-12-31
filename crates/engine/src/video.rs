@@ -1,0 +1,112 @@
+//! Silent video on a clock the game owns: song position for a background
+//! animation, elapsed time for a cutscene, `time % duration` for a loop.
+//! Decoding exists on macOS and Switch. Elsewhere [`Video::open`] returns
+//! `None`, so a game keeps the picture it would draw without a video.
+use alloc::vec::Vec;
+use core::ffi::CStr;
+
+#[cfg(any(target_os = "none", all(target_os = "macos", feature = "host")))]
+mod native {
+    use super::Stats;
+    use core::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        pub fn engine_video_stats(video: *mut c_void, stats: *mut Stats);
+        pub fn engine_video_open(path: *const c_char, width: u32, height: u32) -> *mut c_void;
+        pub fn engine_video_duration_ns(video: *const c_void) -> u64;
+        pub fn engine_video_frame(video: *mut c_void, time_ns: u64, rgba: *mut u8) -> i32;
+        pub fn engine_video_close(video: *mut c_void);
+    }
+}
+#[cfg(not(any(target_os = "none", all(target_os = "macos", feature = "host"))))]
+mod native {
+    use core::ffi::{c_char, c_void};
+    pub unsafe fn engine_video_open(_: *const c_char, _: u32, _: u32) -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    pub unsafe fn engine_video_duration_ns(_: *const c_void) -> u64 {
+        0
+    }
+    pub unsafe fn engine_video_frame(_: *mut c_void, _: u64, _: *mut u8) -> i32 {
+        -1
+    }
+    pub unsafe fn engine_video_stats(_: *mut c_void, _: *mut super::Stats) {}
+    pub unsafe fn engine_video_close(_: *mut c_void) {}
+}
+
+/// Decoder behind a [`Video`], for on-screen diagnostics.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    decoder: u32,
+    /// Smoothed time to produce one picture, away from the game thread.
+    pub decode_us: u32,
+    pub decoded: u32,
+    /// Pictures that were replaced before they could be shown.
+    pub skipped: u32,
+}
+impl Stats {
+    pub fn decoder(self) -> &'static str {
+        match self.decoder {
+            1 => "HW",
+            2 => "OS",
+            _ => "CPU",
+        }
+    }
+}
+
+pub struct Video {
+    raw: core::ptr::NonNull<core::ffi::c_void>,
+    pixels: Vec<u32>,
+    ready: bool,
+}
+impl Video {
+    /// Open a file and scale its frames to `width` by `height`.
+    pub fn open(path: &CStr, width: u32, height: u32) -> Option<Self> {
+        if width == 0 || height == 0 || width > 4096 || height > 4096 {
+            return None;
+        }
+        let count = width as usize * height as usize;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(count).ok()?;
+        pixels.resize(count, 0);
+        // SAFETY: the path is terminated and only borrowed for this call.
+        let raw = unsafe { native::engine_video_open(path.as_ptr(), width, height) };
+        Some(Self {
+            raw: core::ptr::NonNull::new(raw)?,
+            pixels,
+            ready: false,
+        })
+    }
+    /// Zero when the container does not say.
+    pub fn duration_ns(&self) -> u64 {
+        // SAFETY: raw stays open for the life of self.
+        unsafe { native::engine_video_duration_ns(self.raw.as_ptr()) }
+    }
+    pub fn stats(&self) -> Stats {
+        let mut stats = Stats::default();
+        // SAFETY: raw is open and stats has the C layout.
+        unsafe { native::engine_video_stats(self.raw.as_ptr(), &mut stats) };
+        stats
+    }
+    /// The picture for `time_ns`, as RGBA pixels in `Canvas` layout. Never waits
+    /// for the decoder: a late frame leaves the previous picture in place.
+    /// `None` until the first frame arrives and while seeking.
+    pub fn frame_at(&mut self, time_ns: u64) -> Option<&[u32]> {
+        // SAFETY: the buffer holds the width by height RGBA pixels given to open.
+        let result = unsafe {
+            native::engine_video_frame(self.raw.as_ptr(), time_ns, self.pixels.as_mut_ptr().cast())
+        };
+        match result {
+            1 => self.ready = true,
+            0 => {}
+            _ => self.ready = false,
+        }
+        self.ready.then_some(self.pixels.as_slice())
+    }
+}
+impl Drop for Video {
+    fn drop(&mut self) {
+        // SAFETY: closed exactly once, and no call can overlap an exclusive drop.
+        unsafe { native::engine_video_close(self.raw.as_ptr()) }
+    }
+}

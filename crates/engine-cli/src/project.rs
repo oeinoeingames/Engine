@@ -21,6 +21,9 @@ struct Sources {
     environment_intensity: Option<f32>,
     environment_yaw_degrees: Option<f32>,
     environment_resolution: Option<u32>,
+    /// Silent background animation, shipped beside the package rather than in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video: Option<PathBuf>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,6 +226,31 @@ pub fn new(dir: &Path, o: &Overrides, template: Template) -> Result<Value> {
     )?;
     fs::write(dir.join("README.md"),"# Rhythm project\n\nRun `engine validate`, `engine test --headless` or `engine run` from this directory. Edit engine.toml and assets/chart.json. Times are 48 kHz sample frames. Regenerate test inputs with `engine autoplay --out replays/generated.json`.\n")?;
     Ok(json!({"passed":true,"project":dir,"manifest":dir.join("engine.toml")}))
+}
+
+/// The background video of a source project, or of this packaged application.
+pub fn video(project: Option<&Path>, pak: Option<&Path>) -> Result<Option<PathBuf>> {
+    if pak.is_some() {
+        return Ok(None);
+    }
+    if project.is_none() {
+        if let Some(pak) = embedded() {
+            let file = pak.with_file_name("video.mp4");
+            return Ok(file.is_file().then_some(file));
+        }
+    }
+    let dir = project.unwrap_or(Path::new("."));
+    let dir = match dir.canonicalize() {
+        Ok(dir) if dir.join("engine.toml").is_file() => dir,
+        _ => return Ok(None),
+    };
+    let file = dir.join("engine.toml");
+    let p: Project =
+        toml::from_str(&fs::read_to_string(&file)?).with_context(|| file.display().to_string())?;
+    p.assets
+        .video
+        .map(|path| import::asset_path(&dir, &path))
+        .transpose()
 }
 
 pub fn compile(dir: &Path, overrides: &Overrides, switch: bool) -> Result<Vec<u8>> {

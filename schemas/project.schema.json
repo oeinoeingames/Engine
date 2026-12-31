@@ -103,6 +103,10 @@
           ],
           "default": 128,
           "description": "Base level height. Switch builds cap this at 256."
+        },
+        "video": {
+          "$ref": "#/$defs/path",
+          "description": "Silent H.264 MP4 played behind the notes on macOS and Switch"
         }
       },
       "dependentRequired": {

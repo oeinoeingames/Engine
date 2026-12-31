@@ -10,6 +10,7 @@ pub mod animation;
 pub use scene;
 pub mod assets;
 pub mod diagnostics;
+pub mod framegraph;
 pub mod graphics;
 pub mod host;
 pub mod jobs;
@@ -32,6 +33,7 @@ pub mod storage;
 pub mod testing;
 pub mod time;
 pub mod ui;
+pub mod video;
 #[cfg(all(feature = "host", target_family = "wasm"))]
 mod web;
 #[cfg(all(windows, feature = "host"))]

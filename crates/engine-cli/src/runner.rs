@@ -31,6 +31,7 @@ pub fn execute(
     mut options: RunArgs,
     test: bool,
     offset_override: Option<i32>,
+    video: Option<PathBuf>,
 ) -> Result<Value> {
     ensure!(
         !options.device || cfg!(all(any(target_os = "macos", windows), feature = "host")),
@@ -196,6 +197,15 @@ pub fn execute(
     )
     .map_err(anyhow::Error::msg)?;
     session.hide_ui = options.hide_ui;
+    if let Some(path) = &video {
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+        if !session.set_video(&name) && !headless {
+            eprintln!(
+                "video unavailable, using the still background: {}",
+                path.display()
+            );
+        }
+    }
     if options.record.is_some() {
         session.record(recording_seed);
     }

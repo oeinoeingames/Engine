@@ -158,7 +158,7 @@ def prepare_boot_files():
 
 def guest_argument(argument):
     name, has_value, value = argument.partition("=")
-    if not has_value or name not in {"GAME_LIB", "ZIG_OBJ", "PAK", "STAGE_PAK", "APP_ICON"} or not value:
+    if not has_value or name not in {"GAME_LIB", "ZIG_OBJ", "PAK", "STAGE_PAK", "APP_ICON", "VIDEO"} or not value:
         return argument
     try:
         relative = Path(value).resolve().relative_to(ROOT)

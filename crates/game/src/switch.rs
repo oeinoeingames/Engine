@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn engine_save_read(data: *mut u8, capacity: u32) -> i32;
     fn engine_heap_budget() -> u64;
     fn engine_check_mode() -> u32;
+    fn engine_overlay_mode() -> u32;
     fn engine_record_mode() -> u32;
     fn engine_record_write(data: *const u8, count: u32, stage: u32) -> i32;
     fn engine_capture_frame(stage: u32) -> i32;
@@ -112,6 +113,9 @@ fn main_loop() -> Result<(), i32> {
     let title = content.config.title.clone();
     let (mut session, mut audio) =
         Session::new(content, &save[..n as usize], 42, trace, true).map_err(|_| 15)?;
+    // Present only when the package was built with a video.
+    session.set_video(c"romfs:/video.mp4");
+    session.set_frame_graph(unsafe { engine_overlay_mode() != 0 });
     let record = !check && unsafe { engine_record_mode() != 0 };
     if record {
         // Reserve at most 1 MiB of Game::Event data, plus serialization at exit.

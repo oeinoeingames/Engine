@@ -145,6 +145,7 @@ int main(int argc,char **argv) {
     return 0;
 }
 
+uint32_t engine_overlay_mode(void) { return 0; }
 uint32_t engine_check_mode(void){return (uint32_t)benchmark;}
 int32_t engine_metrics_write(const uint8_t *data,uint32_t count,uint32_t mode){
     assert(mode==(uint32_t)stage && count<4096);

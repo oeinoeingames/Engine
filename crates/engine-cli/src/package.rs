@@ -88,6 +88,16 @@ fn mac(root: &Path, out: &Path, pak: &[u8], title: &str, flat: bool) -> Result<P
     bundle(out, &target.join("release/engine"), Some(pak), title, false)
 }
 
+/// Resources are sealed by the signature, so sign the bundle again.
+fn add_video(app: &Path, video: &Path) -> Result<()> {
+    fs::copy(video, app.join("Contents/Resources/video.mp4"))?;
+    execute(
+        Command::new("codesign")
+            .args(["--force", "--sign", "-", "--timestamp=none"])
+            .arg(app),
+    )
+}
+
 pub(crate) const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
 pub(crate) const WINDOWS_NATIVE: bool =
     cfg!(all(windows, target_arch = "x86_64", target_env = "msvc"));
@@ -251,6 +261,7 @@ fn switch(
     flat: bool,
     check: bool,
     config: &game::Config,
+    video: Option<&Path>,
 ) -> Result<PathBuf> {
     let mut cross = Command::new(root.join("scripts/arm64.sh"));
     cross
@@ -290,6 +301,19 @@ fn switch(
         None
     };
     let pak = stage.as_ref().map_or(pak, |f| f.path());
+    // Same workspace and space rules as the package above.
+    let movie = video
+        .map(|source| -> Result<_> {
+            let file = tempfile::Builder::new()
+                .suffix(".mp4")
+                .tempfile_in(root.join("target"))?;
+            fs::copy(source, file.path())?;
+            Ok(file)
+        })
+        .transpose()?;
+    if let Some(movie) = &movie {
+        cmd.arg(format!("VIDEO={}", movie.path().display()));
+    }
     if check {
         cmd.arg("CHECK=1");
     }
@@ -310,7 +334,14 @@ fn switch(
     fs::copy(path.join(filename), &artifact)?;
     Ok(artifact)
 }
-pub fn build(target: Target, out: &Path, bytes: &[u8], flat: bool, check: bool) -> Result<Value> {
+pub fn build(
+    target: Target,
+    out: &Path,
+    bytes: &[u8],
+    video: Option<&Path>,
+    flat: bool,
+    check: bool,
+) -> Result<Value> {
     ensure!(
         !check || target == Target::Switch,
         "--hardware-check requires --target switch"
@@ -350,6 +381,9 @@ pub fn build(target: Target, out: &Path, bytes: &[u8], flat: bool, check: bool) 
     let (artifact, pak) = match target {
         Target::Macos => {
             let app = mac(&root, &out, bytes, &content.config.title, flat)?;
+            if let Some(video) = video {
+                add_video(&app, video)?;
+            }
             let pak = app.join("Contents/Resources/game.pak");
             (app, Some(pak))
         }
@@ -393,7 +427,7 @@ pub fn build(target: Target, out: &Path, bytes: &[u8], flat: bool, check: bool) 
             let pak = out.join("game.pak");
             fs::write(&pak, bytes)?;
             let artifact = if target == Target::Switch {
-                switch(&root, &out, &pak, flat, check, &content.config)?
+                switch(&root, &out, &pak, flat, check, &content.config, video)?
             } else {
                 pak.clone()
             };

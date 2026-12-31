@@ -100,6 +100,10 @@ void engine_assets_close(void) {
     pack_handle = NULL;
 }
 
+uint32_t engine_overlay_mode(void) {
+    return read_file("romfs:/overlay", NULL, 0) > 0;
+}
+
 uint32_t engine_check_mode(void) {
     return read_file("romfs:/check", NULL, 0) > 0;
 }

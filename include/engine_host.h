@@ -231,6 +231,22 @@ typedef struct EngineStats {
     float headroom, potential_headroom, peak_linear;
     uint32_t hdr_switches;
 } EngineStats;
+/* Silent video on a caller-owned clock. Implemented on macOS and Switch, call
+   from the main thread. Open returns NULL when the file cannot be decoded. */
+typedef struct EngineVideo EngineVideo;
+EngineVideo *engine_video_open(const char *path, uint32_t width, uint32_t height);
+uint64_t engine_video_duration_ns(const EngineVideo *video);
+/* Never waits for the decoder. 1 wrote width x height RGBA8 pixels for time_ns,
+   0 the previous picture still applies, -1 there is no picture yet. */
+int32_t engine_video_frame(EngineVideo *video, uint64_t time_ns, uint8_t *rgba);
+enum EngineVideoDecoder { ENGINE_VIDEO_CPU, ENGINE_VIDEO_HARDWARE, ENGINE_VIDEO_SYSTEM };
+typedef struct EngineVideoStats {
+    uint32_t decoder; /* EngineVideoDecoder */
+    uint32_t decode_us; /* smoothed time to produce one picture, off the main thread */
+    uint32_t decoded, skipped; /* pictures made, and made but never shown */
+} EngineVideoStats;
+void engine_video_stats(EngineVideo *video, EngineVideoStats *stats);
+void engine_video_close(EngineVideo *video);
 /* Defined by each platform. Synchronous. Stop audio callbacks before returning. */
 int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, EngineStats *stats);
 #if defined(__APPLE__)

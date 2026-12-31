@@ -346,6 +346,7 @@ fn run(cli: Cli) -> Result<Value> {
             None
         }
     });
+    let video = project::video(cli.project.as_deref(), cli.pak.as_deref())?;
     let mut stream;
     let mut compiled;
     let data;
@@ -376,7 +377,16 @@ fn run(cli: Cli) -> Result<Value> {
                 out,
                 only_2d,
                 hardware_check,
-            } => return package::build(target, &out, &data, only_2d, hardware_check),
+            } => {
+                return package::build(
+                    target,
+                    &out,
+                    &data,
+                    video.as_deref(),
+                    only_2d,
+                    hardware_check,
+                )
+            }
             _ => {}
         }
         compiled = project::stream(&data, overrides)?;
@@ -397,15 +407,19 @@ fn run(cli: Cli) -> Result<Value> {
         | Cmd::Doctor { .. } => unreachable!(),
         #[cfg(feature = "3d")]
         Cmd::Model(_) => unreachable!(),
-        Cmd::Run(options) => runner::execute(content, options, false, overrides.offset_samples),
-        Cmd::Test(options) => runner::execute(content, options, true, overrides.offset_samples),
+        Cmd::Run(options) => {
+            runner::execute(content, options, false, overrides.offset_samples, video)
+        }
+        Cmd::Test(options) => {
+            runner::execute(content, options, true, overrides.offset_samples, video)
+        }
         Cmd::Replay { file, mut options } => {
             ensure!(
                 options.script.is_none(),
                 "use either --script or the replay path"
             );
             options.script = Some(file);
-            runner::execute(content, options, true, overrides.offset_samples)
+            runner::execute(content, options, true, overrides.offset_samples, video)
         }
         Cmd::Autoplay { out, seed } => {
             let trace = game::perfect(&content, seed);

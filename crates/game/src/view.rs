@@ -72,6 +72,8 @@ pub(crate) struct View<'a> {
     frame: Canvas,
     sky: Option<Canvas>,
     background: Option<Texture<'a>>,
+    video: Option<engine::video::Video>,
+    graph: Option<engine::framegraph::FrameGraph>,
     car: Canvas,
     seed: u64,
     title: String,
@@ -106,6 +108,8 @@ impl<'a> View<'a> {
             frame: Canvas::scaled(W as u32, H as u32, 2).unwrap(),
             sky: None,
             background,
+            video: None,
+            graph: None,
             car: coupe(),
             seed,
             title,
@@ -199,6 +203,20 @@ impl<'a> View<'a> {
                 as u64;
         }
     }
+    /// Play a file behind the notes. Keeps the still picture if it cannot open.
+    pub fn set_video(&mut self, path: &core::ffi::CStr) -> bool {
+        self.video = engine::video::Video::open(path, self.frame.width(), self.frame.height());
+        self.video.is_some()
+    }
+    pub fn set_frame_graph(&mut self, enabled: bool) {
+        self.graph = enabled.then(Default::default);
+    }
+    /// Call once per presented frame.
+    pub fn record_frame(&mut self, now_ns: u64) {
+        if let Some(graph) = &mut self.graph {
+            graph.push(now_ns);
+        }
+    }
     pub fn draw(
         &mut self,
         sim: &Simulation,
@@ -264,15 +282,39 @@ impl<'a> View<'a> {
             return;
         }
         self.frame.clear(0);
-        if !stage && self.background.is_none() {
+        // The background animation follows the song, so pause and restart need
+        // no separate handling. The 3D stage is its own background.
+        let playing = matches!(s.screen, Screen::Playing | Screen::Paused);
+        let mut animated = false;
+        if let Some(video) = self.video.as_mut().filter(|_| !stage && !playing) {
+            // Have the opening frame decoded before the song starts.
+            let _ = video.frame_at(0);
+        }
+        if !stage && playing {
+            if let Some(video) = &mut self.video {
+                let time_ns =
+                    u64::try_from(u128::from(s.song_sample) * 1_000_000_000 / u128::from(RATE))
+                        .unwrap_or(u64::MAX);
+                if let Some(pixels) = video.frame_at(time_ns) {
+                    self.frame.pixels_mut().copy_from_slice(pixels);
+                    animated = true;
+                }
+            }
+        }
+        if !stage && !animated && self.background.is_none() {
             let sky = self.sky.get_or_insert_with(|| match self.cache.remove(1) {
                 Some(Inactive::Sky(previous)) => previous,
                 _ => city(self.seed),
             });
             self.frame.pixels_mut().copy_from_slice(sky.pixels());
         }
+        let graph = self.graph.as_ref();
+        let video_stats = self.video.as_ref().map(|video| video.stats());
         let commands = self.frame.paint(|d| {
-            if !stage {
+            if animated {
+                // Keep notes readable over bright footage.
+                d.fill(0, 0, W, H, alpha(INK, 110));
+            } else if !stage {
                 if let Some(source) = self.background {
                     d.image(source, Rect::new(0, 0, W, H))
                 } else {
@@ -310,6 +352,9 @@ impl<'a> View<'a> {
                 }
             } else if s.screen == Screen::Title && matches!(settings, RenderSettings::Available) {
                 d.text(40, 303, 2, "K / Y   SETTINGS", TEAL);
+            }
+            if let Some(graph) = graph {
+                graph.draw(d, (W - engine::framegraph::WIDTH) / 2, 0, video_stats);
             }
         });
         if let Some(d) = detail {

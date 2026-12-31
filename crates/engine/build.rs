@@ -88,6 +88,10 @@ fn main() {
             "cargo:rerun-if-changed={}",
             root.join("include/engine_host.h").display()
         );
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join("platform/video").display()
+        );
         let mut build = cc::Build::new();
         if env::var_os("CARGO_FEATURE_3D").is_none() {
             build.define("ENGINE_2D_ONLY", None);
@@ -96,6 +100,9 @@ fn main() {
             .file(dir.join("engine_host.m"))
             .file(dir.join("renderer.m"))
             .file(dir.join("audio.m"))
+            .file(root.join("platform/video/video.c"))
+            .file(root.join("platform/video/source_avf.m"))
+            .define("ENGINE_VIDEO", None)
             .include(root.join("include"))
             .flag("-fobjc-arc")
             .flag("-fblocks")
@@ -110,6 +117,9 @@ fn main() {
             "CoreGraphics",
             "ImageIO",
             "CoreVideo",
+            "AVFoundation",
+            "CoreMedia",
+            "Foundation",
             "GameController",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
