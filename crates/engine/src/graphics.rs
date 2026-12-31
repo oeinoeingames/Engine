@@ -1,4 +1,7 @@
-//! A CPU sprite batch. RGBA pixels use straight alpha and nearest filtering.
+//! A CPU sprite batch. RGBA pixels use straight alpha. Nearest filtering is kept
+//! only where it is lossless (an exact 1:1 copy or an integer magnification);
+//! other magnification is bilinear and any minification averages its footprint,
+//! so scaled sprites stay smooth instead of blocky. See `runtime/core.zig`.
 //! A transparent target may also be presented on top of the GPU's 3D pass.
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
