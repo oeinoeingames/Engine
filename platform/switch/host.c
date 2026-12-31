@@ -615,12 +615,6 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
     result = 0;
     while (appletMainLoop()) {
         bool recording = stats.frames < capacity;
-        uint64_t fence_wait = 0;
-        if (!collect_graphics(graphics, &timings[1], options, stats.profile_count,
-                              recording ? &fence_wait : NULL)) {
-            result = -3;
-            break;
-        }
         if (atomic_load_explicit(&audio->failed, memory_order_acquire)) {
             result = -4;
             break;
@@ -686,7 +680,6 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
             frame_sample.start_ns = start;
             frame_sample.interval_ns = stats.frames ? start - previous_start_ns : 0;
             frame_sample.update_ns = now_ns() - start;
-            frame_sample.wait_ns = fence_wait;
         }
         if (update <= 0) {
             result = update;
@@ -700,6 +693,15 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
             }
             audio_started = true;
         }
+        // Wait for the previous frame only now: update() touches no GPU memory,
+        // so it runs while the GPU draws and the two do not add up.
+        uint64_t fence_wait = 0;
+        if (!collect_graphics(graphics, &timings[1], options, stats.profile_count,
+                              recording ? &fence_wait : NULL)) {
+            result = -3;
+            break;
+        }
+        if (recording) frame_sample.wait_ns = fence_wait;
         if (!switch_graphics_present(graphics, &frame, stats.frames,
                                      recording ? &frame_sample : NULL)) {
             result = -3;
@@ -723,7 +725,7 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
             used = 0;
         }
         if (recording) {
-            uint64_t excluded = frame_sample.wait_ns - fence_wait + frame_sample.present_ns;
+            uint64_t excluded = frame_sample.wait_ns + frame_sample.present_ns;
             uint64_t wall = present_ns - start;
             frame_sample.cpu_ns = wall > excluded ? wall - excluded : 0;
             frame_sample.process_bytes = used;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Use GPU timestamps only. CPU stalls, suspend and UI-only frames must not
-// degrade the world. Reserve headroom below the 33.3 ms presentation budget.
+// degrade the world. Aim for 60 fps: reserve headroom below the 16.7 ms budget.
 typedef struct ResolutionScale {
     unsigned level, lowest, overload, spare, cooldown;
 } ResolutionScale;
@@ -19,12 +19,12 @@ static inline void resolution_sample(ResolutionScale *state, bool world, uint64_
         --state->cooldown;
         return;
     }
-    if (gpu_ns > 28000000 && state->level < 3) {
+    if (gpu_ns > 16000000 && state->level < 3) {
         state->spare = 0;
         if (++state->overload < 6) return;
         ++state->level;
         if (state->level > state->lowest) state->lowest = state->level;
-    } else if (gpu_ns < 16000000 && state->level > 0) {
+    } else if (gpu_ns < 9000000 && state->level > 0) {
         state->overload = 0;
         if (++state->spare < 120) return;
         --state->level;

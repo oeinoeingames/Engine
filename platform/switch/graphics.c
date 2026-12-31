@@ -66,6 +66,7 @@ struct SwitchGraphics {
     DkSwapchain swapchain;
     DkMemBlock code, command_storage, shared, vertices, ui_upload;
     DkShader world_vertex, world_fragment, shadow_vertex, shadow_fragment, ui_vertex, ui_fragment, quad_vertex, quad_fragment;
+    DkShader depth_fragment;
     GpuImage screen[SCREEN_COUNT], depth, shadow, ui, scaled, multisample;
     GpuImage albedo, normals, aux, environment;
     DkMemBlock map_upload, env_upload;
@@ -236,6 +237,7 @@ SwitchGraphics *switch_graphics_open(const EngineOptions *options) {
         { &graphics->world_fragment, "romfs:/shaders/world.frag.dksh" },
         { &graphics->shadow_vertex, "romfs:/shaders/shadow.vert.dksh" },
         { &graphics->shadow_fragment, "romfs:/shaders/shadow.frag.dksh" },
+        { &graphics->depth_fragment, "romfs:/shaders/depth.frag.dksh" },
 #endif
         { &graphics->ui_vertex, "romfs:/shaders/ui.vert.dksh" },
         { &graphics->ui_fragment, "romfs:/shaders/ui.frag.dksh" },
@@ -460,6 +462,13 @@ static void draw_ranges(DkCmdBuf cmd, const EngineRange *ranges, uint32_t count,
     }
 }
 
+static void color_write(DkCmdBuf cmd, uint32_t mask) {
+    DkColorWriteState state;
+    dkColorWriteStateDefaults(&state);
+    dkColorWriteStateSetMask(&state, 0, mask);
+    dkCmdBufBindColorWriteState(cmd, &state);
+}
+
 static bool prepare_world(SwitchGraphics *graphics, const EngineFrame *frame,
                           uint32_t width, uint32_t height, DkMsMode samples, bool scaled, EngineSample *sample) {
     const EngineScene *scene = &frame->scene;
@@ -678,8 +687,6 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
                            1.0f);
     if (world) {
         dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0, 0);
-        const DkShader *shaders[] = { &graphics->world_vertex, &graphics->world_fragment };
-        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, shared, UNIFORM_BYTES);
         if (scene->shadow_size) {
             dkCmdBufBindTexture(cmd, DkStage_Fragment, SHADOW_IMAGE_SLOT,
@@ -690,7 +697,26 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         if (graphics->environment.memory) {
             dkCmdBufBindTexture(cmd, DkStage_Fragment, 5, dkMakeTextureHandle(ENV_IMAGE_SLOT, 1));
         }
+        // Lay down depth first so that lighting runs once per visible sample
+        // instead of once per overlapping triangle.
+        const bool cutouts = graphics->aux.memory != NULL;
+        color_write(cmd, 0);
+        ms.alphaToCoverageEnable = cutouts && samples != DkMsMode_1x;
+        dkCmdBufBindMultisampleState(cmd, &ms);
+        const DkShader *depth_only[] = { &graphics->world_vertex, &graphics->depth_fragment };
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, depth_only, cutouts ? 2 : 1);
         draw_ranges(cmd, frame->view_ranges, frame->view_range_count, scene->vertex_count);
+        color_write(cmd, DkColorMask_RGBA);
+        ms.alphaToCoverageEnable = samples != DkMsMode_1x;
+        dkCmdBufBindMultisampleState(cmd, &ms);
+        depth_state.depthCompareOp = DkCompareOp_Lequal;
+        depth_state.depthWriteEnable = false;
+        dkCmdBufBindDepthStencilState(cmd, &depth_state);
+        const DkShader *shaders[] = { &graphics->world_vertex, &graphics->world_fragment };
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+        draw_ranges(cmd, frame->view_ranges, frame->view_range_count, scene->vertex_count);
+        depth_state.depthWriteEnable = true;
+        dkCmdBufBindDepthStencilState(cmd, &depth_state);
     }
     if (samples != DkMsMode_1x) {
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);

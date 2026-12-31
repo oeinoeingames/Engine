@@ -78,7 +78,7 @@ SDK 게임에서 `Game::physical_input()`을 켜면 휴대 모드 또는 첫 번
 ./engine build --target switch --render 3d --audio spatial --hardware-check --out dist/check-3d
 ```
 
-**성능 기준**은 2D 60fps, 3D 30fps다. 프레임 간격의 p95에는 5%, 전체 평균 fps에는 1%의 측정 여유를 둔다. CPU와 GPU p95는 각각 한 프레임 예산 이하여야 한다. p99, 프로세스 사용량, 힙 최고치와 GPU 할당량도 기록한다. 노트 98개 Perfect, 점수 98,000, 음악·장치 버퍼 고갈, 입력 손실과 명령 거부가 모두 0이어야 한다. 3D는 GPU 시간을 보고 720, 540, 450, 360 높이로 조절하며 UI는 1280×720으로 유지한다.
+**성능 기준**은 2D와 3D 모두 60fps다. 프레임 간격의 p95에는 5%, 전체 평균 fps에는 1%의 측정 여유를 둔다. CPU와 GPU p95는 각각 한 프레임 예산 이하여야 한다. p99, 프로세스 사용량, 힙 최고치와 GPU 할당량도 기록한다. 노트 98개 Perfect, 점수 98,000, 음악·장치 버퍼 고갈, 입력 손실과 명령 거부가 모두 0이어야 한다. 3D는 GPU 시간을 보고 720, 540, 450, 360 높이로 조절하며 UI는 1280×720으로 유지한다.
 
 **오디오**는 48kHz 스테레오다. 리듬 프로필은 240프레임, 그 외에는 480프레임을 요청한다. 호스트는 [libnx audout](https://github.com/switchbrew/libnx/blob/master/nx/source/services/audout.c)의 재생 카운터와 제출한 버퍼를 이용해 출력 대기 시간을 추정한다. 보고서의 `mean_queue_ns`, `max_queue_ns`는 대기열 추정치다.
 

@@ -50,7 +50,7 @@ def inspect(path, title, flat=False, check=False, pack=True):
     contents = files(data[base+rom:])
     expected = {"ui.vert.dksh", "ui.frag.dksh"}
     if not flat:
-        expected.update(("world.vert.dksh", "world.frag.dksh", "shadow.vert.dksh", "shadow.frag.dksh"))
+        expected.update(("world.vert.dksh", "world.frag.dksh", "shadow.vert.dksh", "shadow.frag.dksh", "depth.frag.dksh"))
     for shader in expected:
         require(contents.get(shader, b"").startswith(b"DKSH"), f"bad {shader}")
     expected.add(FONT_NOTICE)

@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-MODES = {"2d": ("rhythm", 60, 240), "3d": ("spatial", 30, 480)}
+MODES = {"2d": ("rhythm", 60, 240), "3d": ("spatial", 60, 480)}
 
 
 def grade(data, mode):

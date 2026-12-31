@@ -60,7 +60,7 @@ ROMFS := $(BUILD)/romfs
 NROFLAGS := --icon=$(APP_ICON) --nacp=$(TARGET).nacp --romfsdir=$(ROMFS)
 SHADERS := $(addprefix $(ROMFS)/shaders/,ui.vert.dksh ui.frag.dksh quad.vert.dksh quad.frag.dksh)
 ifneq ($(FLAT),1)
-SHADERS += $(addprefix $(ROMFS)/shaders/,world.vert.dksh world.frag.dksh shadow.vert.dksh shadow.frag.dksh)
+SHADERS += $(addprefix $(ROMFS)/shaders/,world.vert.dksh world.frag.dksh shadow.vert.dksh shadow.frag.dksh depth.frag.dksh)
 endif
 
 .PHONY: all clean sync-assets link-inputs

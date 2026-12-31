@@ -13,7 +13,7 @@ Rust로 게임 규칙을 작성하고 Zig로 2D 그리기와 오디오 믹싱을
 | M0 이식 | Rust와 Zig를 묶은 AArch64 정적 라이브러리, libnx 최종 링크, NRO와 RomFS 검사, ARM64 대체 호스트에서 판정·저장 확인 |
 | M1 macOS | 앱 실행, 2D 한 곡 완주, 저장·재실행, 실제 출력 시계 기반 자동 입력 기록과 재생 확인 |
 | M2 Switch 2D | 실행용·측정용 NRO 구현. 실기 부팅, 60fps, 메모리 피크와 입출력 지연은 실측 대기 |
-| M3 3D | Metal·deko3d PBR, 그림자, 환경 반사, 스키닝과 셰이프 키, 벽 가림 음향. CPU·Metal 비교 및 Mac EDR 출력 경로 검사. Switch 화상과 30fps는 실측 대기 |
+| M3 3D | Metal·deko3d PBR, 그림자, 환경 반사, 스키닝과 셰이프 키, 벽 가림 음향. CPU·Metal 비교 및 Mac EDR 출력 경로 검사. Switch 화상과 60fps는 실측 대기 |
 | M4 Windows | Win32 입력과 WASAPI 오디오, Vulkan·Direct3D 12 그래픽, x64 ZIP 배포 |
 | 웹 | wasm과 canvas. HTML 파일 하나 또는 내 페이지에 붙이는 ES 모듈로 출력. Chromium에서 확인, Safari·Firefox는 미확인 |
 

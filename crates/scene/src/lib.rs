@@ -207,8 +207,13 @@ impl Default for EngineScene {
             to_light: [0.0, 1.0, 0.0],
             intensity: 0.0,
             light_color: [1.0; 3],
-            // Edges are smoothed unless a game turns it off.
-            reserved: AntiAliasing::Msaa4x as u8 as f32,
+            // Edges are smoothed unless a game turns it off. A Switch cannot
+            // afford multisampling at 60 fps, so there the default is FXAA.
+            reserved: if cfg!(target_os = "none") {
+                AntiAliasing::Fxaa
+            } else {
+                AntiAliasing::Msaa4x
+            } as u8 as f32,
             clear_rgb: [0.0; 3],
             pad: 0.0,
             points: [PointLight::default(); 2],

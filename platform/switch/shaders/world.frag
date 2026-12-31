@@ -41,13 +41,18 @@ float visibility(float normalLight) {
         return 1.0;
     }
     float depth = ndc.z - mix(0.0015, 0.0003, normalLight);
+    // The 3x3 comparison filter in four fetches: each gather covers a 2x2
+    // block, and the weights count every one of the nine texels once.
+    vec2 corner = floor(uv / texel);
     float sum = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            float storedDepth = texture(shadowDepth, uv + vec2(x, y) * texel).r;
-            sum += depth <= storedDepth ? 1.0 : 0.0;
-        }
-    }
+    sum += dot(vec4(lessThanEqual(vec4(depth), textureGather(shadowDepth, corner * texel))),
+               vec4(0.5, 0.25, 0.5, 1.0));
+    sum += dot(vec4(lessThanEqual(vec4(depth), textureGather(shadowDepth, (corner + vec2(1, 0)) * texel))),
+               vec4(0.25, 0.5, 1.0, 0.5));
+    sum += dot(vec4(lessThanEqual(vec4(depth), textureGather(shadowDepth, (corner + vec2(0, 1)) * texel))),
+               vec4(1.0, 0.5, 0.25, 0.5));
+    sum += dot(vec4(lessThanEqual(vec4(depth), textureGather(shadowDepth, (corner + vec2(1, 1)) * texel))),
+               vec4(0.5, 1.0, 0.5, 0.25));
     return sum / 9.0;
 }
 
@@ -178,10 +183,14 @@ void main() {
         return;
     }
 
-    float shadowFactor = visibility(saturate(dot(n,l)));
+    // Surfaces facing away from a light get nothing from it, so skip the work.
+    float sunFacing = dot(n,l);
+    float shadowFactor = sunFacing > 0.0 ? visibility(saturate(sunFacing)) : 0.0;
     float a2 = roughness*roughness;
     a2 *= a2;
-    vec3 direct = brdf(n,l,view,albedo,f0,metal,a2,nv)*sunColor*shadowFactor;
+    vec3 direct = vec3(0.0);
+    if (shadowFactor > 0.0)
+        direct = brdf(n,l,view,albedo,f0,metal,a2,nv)*sunColor*shadowFactor;
     for (int i=0; i<2; ++i) {
         vec4 pr = points[2*i];
         vec4 radiance = points[2*i+1];
@@ -190,7 +199,7 @@ void main() {
         float dist2 = dot(delta,delta);
         float rangeFactor = dist2/(pr.w*pr.w);
         float falloff = saturate(1.0f-rangeFactor*rangeFactor);
-        if (falloff > 0.0f) {
+        if (falloff > 0.0f && dot(n,delta) > 0.0f) {
             direct += brdf(n,unitVector(delta),view,albedo,f0,metal,a2,nv)*radiance.rgb*
                       (radiance.w*falloff*falloff/(dist2+0.05f));
         }
