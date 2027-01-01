@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// Full scale for both analog and digital actions.
 pub const FULL_SCALE: i16 = i16::MAX;
 
+/// `PhysicalInput::Wheel` units in one notch of a mouse wheel.
+pub const WHEEL_NOTCH: i32 = 120;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ActionId(pub u32);
@@ -44,6 +47,32 @@ pub enum PhysicalInput {
         device: DeviceId,
         control: Control,
         value: i16,
+    },
+    /// Absolute mouse cursor position in the game's logical coordinates, origin
+    /// top left. Sent while `physical_input()` is true and `pointer_captured()`
+    /// is false, when the position changes. `ActionMapper` ignores it.
+    Pointer {
+        x: i32,
+        y: i32,
+    },
+    /// The cursor left the game's picture (letterbox bars included).
+    PointerLeft,
+    /// Wheel or trackpad scrolling over the picture while the pointer is not
+    /// captured, `WHEEL_NOTCH` per notch. Positive `y` scrolls down (towards
+    /// later list items), positive `x` right. Trackpads send fractions of a notch.
+    Wheel {
+        x: i32,
+        y: i32,
+    },
+    /// One finger or pen contact, in the same coordinates as `Pointer` and sent
+    /// whether or not the pointer is captured. `id` is stable from Down to Up or
+    /// Cancel. A contact starts inside the picture and is clamped to it after.
+    /// `Reset` ends every contact without further events.
+    Touch {
+        id: u8,
+        phase: crate::host::PointerPhase,
+        x: i32,
+        y: i32,
     },
     Connected(DeviceId),
     Disconnected(DeviceId),
@@ -359,6 +388,10 @@ impl ActionMapper {
                 self.controls.retain(|&(_, id), _| id != device);
             }
             PhysicalInput::Reset => self.controls.clear(),
+            PhysicalInput::Pointer { .. }
+            | PhysicalInput::PointerLeft
+            | PhysicalInput::Wheel { .. }
+            | PhysicalInput::Touch { .. } => return,
         }
         self.refresh();
     }

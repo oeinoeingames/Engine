@@ -59,3 +59,15 @@ xcrun clang -mmacosx-version-min=12.0 -fobjc-arc -fblocks -std=gnu11 -DENGINE_DE
     -framework CoreAudio -framework AudioToolbox -framework CoreGraphics -framework ImageIO
 dist/render-resolution/mac-test dist/render-resolution/live-720.png
 ```
+
+The pointer probe checks a physical-input game's absolute cursor, buttons and wheel in a letterboxed and resized window. Keep its window in front while it runs. It does not move the pointer.
+
+```sh
+mkdir -p .local/pointer
+xcrun clang -mmacosx-version-min=12.0 -fobjc-arc -fblocks -std=gnu11 -DENGINE_DEVICE_TEST=1 \
+    -Wall -Wextra -Werror -Iinclude platform/macos/engine_host.m platform/macos/renderer.m \
+    platform/macos/quads.m platform/macos/audio.m platform/macos/test_pointer.m -o .local/pointer/mac-test \
+    -framework AppKit -framework QuartzCore -framework Metal -framework CoreVideo -framework GameController \
+    -framework CoreAudio -framework AudioToolbox -framework CoreGraphics -framework ImageIO
+.local/pointer/mac-test
+```

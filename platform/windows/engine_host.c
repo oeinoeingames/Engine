@@ -32,6 +32,11 @@ typedef struct WindowsHost {
     uint32_t keyboard, controller, navigation, cursor;
     uint8_t keys[257], key_counts[ENGINE_TURN_RIGHT + 1];
     uint8_t physical_keys[256], mouse_buttons[3];
+    uint64_t pointer_sent; /* 0 not reported, 1 outside the picture, else packed position + 2 */
+    struct {
+        BOOL active;
+        UINT32 pointer;
+    } touches[10];
     struct {
         BOOL connected;
         uint32_t buttons;
@@ -187,8 +192,14 @@ static BOOL queue(WindowsHost *host, uint32_t action, uint32_t value, uint64_t t
         }
     }
     uint32_t kind = action & 0xffff0000u;
+    if (last && last->action == action && last->time_ns <= time &&
+        (action == ENGINE_PHYSICAL_POINTER || kind == ENGINE_PHYSICAL_TOUCH_MOVE)) {
+        *last = (EngineEvent){time, action, value};
+        return TRUE;
+    }
     BOOL physical_release = kind >= ENGINE_PHYSICAL_KEY && kind <= ENGINE_PHYSICAL_PAD_AXIS && !value;
     BOOL critical = physical_release || kind == ENGINE_PHYSICAL_DISCONNECTED ||
+                    kind == ENGINE_PHYSICAL_TOUCH_UP || kind == ENGINE_PHYSICAL_TOUCH_CANCEL ||
                     action == ENGINE_PHYSICAL_RESET || action == ENGINE_QUIT || action == ENGINE_SUSPEND ||
                     action == ENGINE_RESUME || action == ENGINE_UI_UP ||
                     action == ENGINE_UI_CANCEL || (action <= ENGINE_TURN_RIGHT && !value);
@@ -260,6 +271,104 @@ static void cancel_mouse(WindowsHost *host) {
     if (GetCapture() == host->window) ReleaseCapture();
 }
 
+/* The picture position of a client point as 0..65535 fractions, rounded up so
+   the game's own scaling lands on the same pixel. False outside the picture,
+   with the position clamped to its edge. */
+static BOOL picture_point(const WindowsHost *host, POINT at, uint32_t *packed) {
+    EngineRenderViewport viewport = engine_host_render_viewport(
+        host->width, host->height, host->render_width, host->render_height);
+    if (!viewport.width || !viewport.height) {
+        *packed = 0;
+        return FALSE;
+    }
+    int64_t px = (int64_t)at.x - viewport.x, py = (int64_t)at.y - viewport.y;
+    BOOL inside = px >= 0 && py >= 0 && px < viewport.width && py < viewport.height;
+    px = px < 0 ? 0 : px > viewport.width ? viewport.width : px;
+    py = py < 0 ? 0 : py > viewport.height ? viewport.height : py;
+    uint32_t x = (uint32_t)((px * 65535 + viewport.width - 1) / viewport.width);
+    uint32_t y = (uint32_t)((py * 65535 + viewport.height - 1) / viewport.height);
+    *packed = x | (y << 16);
+    return inside;
+}
+
+/* The absolute cursor, for a physical-input game that released pointer capture. */
+static void track_pointer(WindowsHost *host, POINT at, BOOL over) {
+    if (!(host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) return;
+    if (!host->pointer_released || host->suspended || host->looking) {
+        host->pointer_sent = 0; /* report again on the next release */
+        return;
+    }
+    uint32_t packed;
+    uint64_t next = picture_point(host, at, &packed) && over ? (uint64_t)packed + 2 : 1;
+    if (next == host->pointer_sent) return;
+    if (queue(host, next == 1 ? ENGINE_PHYSICAL_POINTER_LEFT : ENGINE_PHYSICAL_POINTER,
+              next == 1 ? 0 : packed, windows_now_ns()))
+        host->pointer_sent = next;
+}
+
+/* 120 units a notch like WHEEL_DELTA, positive right and down. */
+static void wheel(WindowsHost *host, UINT message, WPARAM key, LPARAM data) {
+    if (host->suspended || !(host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) return;
+    POINT at = {GET_X_LPARAM(data), GET_Y_LPARAM(data)}; /* screen coordinates */
+    if (!ScreenToClient(host->window, &at)) return;
+    track_pointer(host, at, TRUE);
+    if (host->pointer_sent < 2) return; /* captured or outside the picture */
+    int32_t delta = GET_WHEEL_DELTA_WPARAM(key);
+    int32_t x = message == WM_MOUSEHWHEEL ? delta : 0;
+    int32_t y = message == WM_MOUSEWHEEL ? -delta : 0;
+    uint32_t count = host->event_count;
+    if (count && host->events[count - 1].action == ENGINE_PHYSICAL_WHEEL) {
+        x += signed_motion(host->events[count - 1].pressed);
+        y += signed_motion(host->events[count - 1].pressed >> 16);
+        --host->event_count;
+    }
+    if (x || y)
+        queue(host, ENGINE_PHYSICAL_WHEEL, signed_axis(x) | ((uint32_t)signed_axis(y) << 16), message_time());
+}
+
+/* Covers a resize or capture release under a still mouse. */
+static void poll_pointer(WindowsHost *host) {
+    POINT at;
+    if (GetForegroundWindow() != host->window || !GetCursorPos(&at)) return;
+    BOOL over = WindowFromPoint(at) == host->window;
+    if (ScreenToClient(host->window, &at)) track_pointer(host, at, over);
+}
+
+/* Fingers and pens, for a physical-input game. The caller still passes the
+   message on, so Windows keeps emulating the mouse for UI events. */
+static void touch(WindowsHost *host, UINT message, WPARAM key, LPARAM data) {
+    if (host->suspended || !(host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) return;
+    UINT32 pointer = GET_POINTERID_WPARAM(key);
+    POINTER_INPUT_TYPE type;
+    if (!GetPointerType(pointer, &type) || (type != PT_TOUCH && type != PT_PEN)) return;
+    const uint32_t count = sizeof(host->touches) / sizeof(host->touches[0]);
+    uint32_t id = 0;
+    while (id < count && !(host->touches[id].active && host->touches[id].pointer == pointer)) ++id;
+    uint32_t kind = ENGINE_PHYSICAL_TOUCH_MOVE;
+    if (message == WM_POINTERDOWN) {
+        if (id < count) return;
+        for (id = 0; id < count && host->touches[id].active; ++id) {}
+        kind = ENGINE_PHYSICAL_TOUCH_DOWN;
+    } else if (message == WM_POINTERUP) {
+        kind = IS_POINTER_CANCELED_WPARAM(key) ? ENGINE_PHYSICAL_TOUCH_CANCEL
+                                               : ENGINE_PHYSICAL_TOUCH_UP;
+    } else if (message == WM_POINTERCAPTURECHANGED) {
+        kind = ENGINE_PHYSICAL_TOUCH_CANCEL;
+    }
+    if (id == count) return;
+    POINT at = {0, 0};
+    uint32_t packed = 0;
+    if (message != WM_POINTERCAPTURECHANGED) {
+        at = (POINT){GET_X_LPARAM(data), GET_Y_LPARAM(data)};
+        if (!ScreenToClient(host->window, &at)) return;
+    }
+    BOOL inside = picture_point(host, at, &packed);
+    if (kind == ENGINE_PHYSICAL_TOUCH_DOWN && !inside) return;
+    if (!queue(host, kind | id, packed, message_time())) return;
+    host->touches[id].active = kind == ENGINE_PHYSICAL_TOUCH_DOWN || kind == ENGINE_PHYSICAL_TOUCH_MOVE;
+    host->touches[id].pointer = pointer;
+}
+
 static void mouse_look(WindowsHost *host, BOOL enable) {
     if (enable) {
         RECT box;
@@ -312,6 +421,8 @@ static void suspend(WindowsHost *host) {
         memset(host->physical_keys, 0, sizeof(host->physical_keys));
         host->fullscreen_enter = 0;
         memset(host->mouse_buttons, 0, sizeof(host->mouse_buttons));
+        host->pointer_sent = 0;
+        memset(host->touches, 0, sizeof(host->touches));
         memset(host->pads, 0, sizeof(host->pads));
         cancel_mouse(host);
     }
@@ -650,6 +761,17 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARA
         if (key == VK_RETURN && (data & (1L << 29)) && !(GetKeyState(VK_CONTROL) & 0x8000))
             return 0;
         break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        if (host->background) return 0;
+        wheel(host, message, key, data);
+        return 0;
+    case WM_POINTERDOWN:
+    case WM_POINTERUPDATE:
+    case WM_POINTERUP:
+    case WM_POINTERCAPTURECHANGED:
+        if (!host->background) touch(host, message, key, data);
+        break;
     case WM_RBUTTONDOWN:
     case WM_RBUTTONUP:
     case WM_MBUTTONDOWN:
@@ -658,8 +780,13 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARA
     case WM_LBUTTONUP:
     case WM_MOUSEMOVE:
         if (host->background) return 0;
-        if (message != WM_MOUSEMOVE && !host->suspended &&
+        /* Windows also turns touch and pen into mouse messages. A physical-input
+           game already received those as touch. */
+        BOOL emulated = (GetMessageExtraInfo() & 0xffffff00) == 0xff515700;
+        if (message != WM_MOUSEMOVE && !emulated && !host->suspended &&
             (host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) {
+            /* The click's own position precedes its button. */
+            track_pointer(host, (POINT){GET_X_LPARAM(data), GET_Y_LPARAM(data)}, TRUE);
             uint32_t button = message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ? 0u :
                               message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ? 1u : 2u;
             BOOL down = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN;
@@ -856,7 +983,10 @@ static int32_t interactive(WindowsHost *host, const EngineApp *app, void *render
             wait_for_frame(frame_timer, deadline - now);
             continue;
         }
-        if (present && !host->background) poll_controller(host);
+        if (present && !host->background) {
+            poll_controller(host);
+            poll_pointer(host);
+        }
         if (present || host->event_count) {
             if (present)
                 engine_windows_renderer_timing(renderer, options->samples, stats->profile_count, NULL);

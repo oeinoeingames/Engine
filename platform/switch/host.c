@@ -62,6 +62,7 @@ typedef struct TouchTracker {
     TouchSlot slots[TOUCH_SLOTS];
     uint64_t sample;
     bool initialized, wait_for_release;
+    bool ui, physical; // which event streams the game reads
 } TouchTracker;
 
 typedef struct Timing {
@@ -417,9 +418,19 @@ static uint32_t touch_position(const HidTouchState *touch) {
     return x | (y << 16);
 }
 
-static EngineEvent touch_event(uint64_t time, uint32_t action, unsigned slot, uint32_t xy) {
+// Reports one contact change to each stream the game reads.
+static void push_touch(const TouchTracker *tracker, EngineEvent *events, uint32_t *count,
+                       uint64_t time, uint32_t action, unsigned slot, uint32_t xy) {
     // Pointer zero belongs to the mouse. libnx finger IDs need not be dense.
-    return (EngineEvent){ time, action | ((slot + 1) << 8), xy };
+    if (tracker->ui)
+        events[(*count)++] = (EngineEvent){ time, action | ((slot + 1) << 8), xy };
+    if (tracker->physical) {
+        uint32_t kind = action == ENGINE_UI_DOWN ? ENGINE_PHYSICAL_TOUCH_DOWN :
+                        action == ENGINE_UI_MOVE ? ENGINE_PHYSICAL_TOUCH_MOVE :
+                        action == ENGINE_UI_UP ? ENGINE_PHYSICAL_TOUCH_UP :
+                        ENGINE_PHYSICAL_TOUCH_CANCEL;
+        events[(*count)++] = (EngineEvent){ time, kind | slot, xy };
+    }
 }
 
 static void cancel_touches(TouchTracker *tracker, EngineEvent *events, uint32_t *count,
@@ -427,7 +438,7 @@ static void cancel_touches(TouchTracker *tracker, EngineEvent *events, uint32_t 
     for (unsigned i = 0; i < TOUCH_SLOTS; ++i) {
         TouchSlot *slot = &tracker->slots[i];
         if (!slot->active) continue;
-        events[(*count)++] = touch_event(time, ENGINE_UI_CANCEL, i, slot->position);
+        push_touch(tracker, events, count, time, ENGINE_UI_CANCEL, i, slot->position);
         slot->active = false;
     }
     tracker->wait_for_release = true;
@@ -444,7 +455,8 @@ static void read_touches(TouchTracker *tracker, EngineEvent *events, uint32_t *c
         const HidTouchScreenState *state = &states[--n];
         if (tracker->initialized && state->sampling_number <= tracker->sample) continue;
         // A sample can release all ten contacts and replace them with ten new ones.
-        if (*count > ENGINE_MAX_INPUTS - 2 * TOUCH_SLOTS) break;
+        uint32_t streams = tracker->ui + tracker->physical;
+        if (*count > ENGINE_MAX_INPUTS - 2 * TOUCH_SLOTS * streams) break;
         if (tracker->initialized && state->sampling_number != tracker->sample + 1)
             cancel_touches(tracker, events, count, time);
         tracker->sample = state->sampling_number;
@@ -467,10 +479,10 @@ static void read_touches(TouchTracker *tracker, EngineEvent *events, uint32_t *c
             }
             uint32_t xy = touch ? touch_position(touch) : slot->position;
             if (!touch || (touch->attributes & HidTouchAttribute_End)) {
-                events[(*count)++] = touch_event(time, ENGINE_UI_UP, i, xy);
+                push_touch(tracker, events, count, time, ENGINE_UI_UP, i, xy);
                 slot->active = false;
             } else if (xy != slot->position) {
-                events[(*count)++] = touch_event(time, ENGINE_UI_MOVE, i, xy);
+                push_touch(tracker, events, count, time, ENGINE_UI_MOVE, i, xy);
                 slot->position = xy;
             }
         }
@@ -482,7 +494,7 @@ static void read_touches(TouchTracker *tracker, EngineEvent *events, uint32_t *c
             if (i == TOUCH_SLOTS) break;
             uint32_t xy = touch_position(touch);
             tracker->slots[i] = (TouchSlot){ touch->finger_id, xy, true };
-            events[(*count)++] = touch_event(time, ENGINE_UI_DOWN, i, xy);
+            push_touch(tracker, events, count, time, ENGINE_UI_DOWN, i, xy);
         }
     }
 }
@@ -581,7 +593,7 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
     Controls controls = { .ui = options && options->ui };
     bool physical_input = options && (options->keypad & ENGINE_KEYPAD_PHYSICAL);
     PhysicalPad physical_pad = {0};
-    TouchTracker touches = {0};
+    TouchTracker touches = { .ui = controls.ui, .physical = physical_input };
     bool input_created = false, input_running = false, hooked = false;
     AppletState applet = {0};
     AppletHookCookie hook;
@@ -598,7 +610,8 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
     appletHook(&hook, applet_event, &applet);
     hooked = true;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    if (controls.ui) hidInitializeTouchScreen();
+    bool touch_input = controls.ui || physical_input;
+    if (touch_input) hidInitializeTouchScreen();
     if (physical_input) {
         padInitializeDefault(&physical_pad.pad);
     } else {
@@ -637,7 +650,7 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
                 physical_pad.connected = false;
                 physical_pad.buttons = 0;
                 memset(physical_pad.axes, 0, sizeof(physical_pad.axes));
-                if (controls.ui) cancel_touches(&touches, events, &count, timestamp);
+                if (touch_input) cancel_touches(&touches, events, &count, timestamp);
                 for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
                     if (held & (1u << bindings[i].action))
                         events[count++] = (EngineEvent){ timestamp, bindings[i].action, 0 };
@@ -662,7 +675,7 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
                 if (events[i].pressed) held |= bit;
                 else held &= ~bit;
             }
-            if (controls.ui) read_touches(&touches, events, &count);
+            if (touch_input) read_touches(&touches, events, &count);
         }
         if (!focused && count == 0) {
             svcSleepThread(8000000);

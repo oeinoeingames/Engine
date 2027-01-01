@@ -286,6 +286,8 @@ static CVReturn legacy_display_tick(CVDisplayLinkRef link, const CVTimeStamp *no
     uint32_t _legacyPadHeld;
     BOOL _physicalKeys[256];
     BOOL _physicalMouse[3];
+    double _wheelRest[2]; // trackpad fractions of a wheel unit
+    uint64_t _pointerSent; // 0 not reported, 1 outside the picture, else packed position + 2
     GCController *_physicalControllers[ENGINE_PHYSICAL_PAD_COUNT];
     uint32_t _physicalPadButtons[ENGINE_PHYSICAL_PAD_COUNT];
     int16_t _physicalPadAxes[ENGINE_PHYSICAL_PAD_COUNT][ENGINE_PAD_AXIS_COUNT];
@@ -363,7 +365,7 @@ static int keypad_action(unsigned short code) {
 
 - (BOOL)pushAction:(uint32_t)action pressed:(uint32_t)pressed time:(uint64_t)time {
     // Coalesce consecutive motion, preserving all button transitions.
-    if (_eventCount && action == ENGINE_UI_MOVE && _events[_eventCount - 1].action == action &&
+    if (_eventCount && (action == ENGINE_UI_MOVE || action == ENGINE_PHYSICAL_POINTER) && _events[_eventCount - 1].action == action &&
         _events[_eventCount - 1].time_ns <= time) {
         _events[_eventCount - 1] = (EngineEvent){time, action, pressed};
         return YES;
@@ -397,6 +399,7 @@ static int keypad_action(unsigned short code) {
     memset(_physicalPadButtons, 0, sizeof(_physicalPadButtons));
     memset(_physicalPadAxes, 0, sizeof(_physicalPadAxes));
     _legacyPadHeld = 0;
+    _pointerSent = 0;
 }
 
 - (void)releaseKeysAt:(uint64_t)time {
@@ -462,6 +465,61 @@ static int keypad_action(unsigned short code) {
     [self pushAction:ENGINE_UI_LOOK pressed:(uint16_t)x | ((uint32_t)(uint16_t)y << 16) time:mac_now_ns(_clock)];
 }
 
+// The absolute cursor, for a physical-input game that released pointer capture.
+- (void)trackPointer:(NSPoint)location {
+    if (!(_options->keypad & ENGINE_KEYPAD_PHYSICAL)) return;
+    if (!_view.pointerReleased || _suspended) {
+        _pointerSent = 0; // report again on the next release
+        return;
+    }
+    NSPoint p = [_view convertPoint:location fromView:nil];
+    NSRect content = _view.gameContentRect;
+    uint64_t next = 1;
+    if (NSPointInRect(p, content)) {
+        // Round up so the game's own scaling lands on the pixel under the cursor.
+        uint32_t x = MIN(65535, ceil((p.x - NSMinX(content)) * 65535 / NSWidth(content)));
+        uint32_t y = MIN(65535, ceil((NSMaxY(content) - p.y) * 65535 / NSHeight(content)));
+        next = (uint64_t)(x | (y << 16)) + 2;
+    }
+    if (next == _pointerSent) return;
+    BOOL outside = next == 1;
+    if ([self pushAction:outside ? ENGINE_PHYSICAL_POINTER_LEFT : ENGINE_PHYSICAL_POINTER
+                 pressed:outside ? 0 : (uint32_t)(next - 2) time:mac_now_ns(_clock)]) {
+        _pointerSent = next;
+    }
+}
+
+// 120 units a notch, positive right and down.
+- (void)pushWheel:(NSEvent *)event {
+    // The wheel belongs to whatever the cursor is over.
+    [self trackPointer:event.locationInWindow];
+    if (_pointerSent < 2) return; // captured or outside the picture
+    double delta[2] = {-event.scrollingDeltaX, -event.scrollingDeltaY};
+    int32_t units[2];
+    for (int i = 0; i < 2; ++i) {
+        if (event.hasPreciseScrollingDeltas) {
+            // Trackpad points: 40 make a notch.
+            _wheelRest[i] += delta[i] * 3;
+            double whole = trunc(_wheelRest[i]);
+            _wheelRest[i] -= whole;
+            units[i] = (int32_t)MAX(-32767, MIN(32767, whole));
+        } else {
+            // Wheel lines can be fractional for a slow click. Keep every click whole.
+            double lines = delta[i] == 0 ? 0 : copysign(MAX(1, round(fabs(delta[i]))), delta[i]);
+            units[i] = (int32_t)MAX(-32760, MIN(32760, lines * 120));
+        }
+    }
+    if (_eventCount && _events[_eventCount - 1].action == ENGINE_PHYSICAL_WHEEL) {
+        uint32_t last = _events[--_eventCount].pressed;
+        units[0] = MAX(-32767, MIN(32767, units[0] + (int16_t)last));
+        units[1] = MAX(-32767, MIN(32767, units[1] + (int16_t)(last >> 16)));
+    }
+    if (!units[0] && !units[1]) return;
+    [self pushAction:ENGINE_PHYSICAL_WHEEL
+             pressed:(uint16_t)units[0] | ((uint32_t)(uint16_t)units[1] << 16)
+                time:mac_now_ns(_clock)];
+}
+
 - (void)handleMouse:(NSEvent *)event {
     if ((_options->keypad & ENGINE_KEYPAD_PHYSICAL) && !_suspended && event.window == _window &&
         _window.isKeyWindow) {
@@ -470,6 +528,12 @@ static int keypad_action(unsigned short code) {
                     type == NSEventTypeOtherMouseDown;
         BOOL up = type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp ||
                   type == NSEventTypeOtherMouseUp;
+        if (type == NSEventTypeScrollWheel) {
+            [self pushWheel:event];
+            return;
+        }
+        // The click's own position precedes its button.
+        if (down || up) [self trackPointer:event.locationInWindow];
         if ((down || up) && event.buttonNumber >= 0 && event.buttonNumber < 3 &&
             down != _physicalMouse[event.buttonNumber] &&
             [self pushAction:ENGINE_PHYSICAL_MOUSE | (uint32_t)event.buttonNumber
@@ -477,6 +541,8 @@ static int keypad_action(unsigned short code) {
             _physicalMouse[event.buttonNumber] = down;
         }
     }
+
+    if (event.type == NSEventTypeScrollWheel) return;
 
     if ((_options->keypad & ENGINE_KEYPAD_LOOK) && (_captured || _options->offscreen == 2)) {
         // A captured pointer has no useful window position.
@@ -902,6 +968,9 @@ static BOOL physical_modifier_down(uint8_t usage, NSEventModifierFlags flags) {
         EngineFrame frame = {0};
         if (!_suspended && !_quitRequested) {
             if (_options->ui) [self sendExtent];
+            // Polling also covers a resize or capture release under a still mouse.
+            if (!_options->offscreen && NSApp.isActive && _window.isKeyWindow)
+                [self trackPointer:_window.mouseLocationOutsideOfEventStream];
             [self pollGamepads];
         }
         [self updatePointerCapture];
@@ -991,7 +1060,7 @@ static BOOL physical_modifier_down(uint8_t usage, NSEventModifierFlags flags) {
     if (_options->keypad & ENGINE_KEYPAD_PHYSICAL) {
         mask |= NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
                 NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
-                NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp;
+                NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskScrollWheel;
     }
     if (_options->ui) {
         _window.acceptsMouseMovedEvents = YES;

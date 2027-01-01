@@ -176,6 +176,68 @@ Windows와 macOS에서 `Game::cursor()`를 구현하면 활성 게임 창의 커
 
 `host::Options { keypad: true, ..Default::default() }`로 실행하면 레인 키 대신 `Action::Digit0`~`Digit9`, `Control`, `MoveUp`·`MoveLeft`·`MoveDown`·`MoveRight`(WASD), `TurnLeft`·`TurnRight`(Q/E)를 받는다. F와 `~`(1 왼쪽 키)는 `ToggleWall`이다. `Control`을 누른 동안에도 숫자가 전달된다. 순서가 중요하면 `Tick::events`를 읽고 `Action::digit()`으로 숫자를 꺼낸다. 앱이 비활성화되면 해제 이벤트 없이 `Buttons`가 초기화되므로 `held(Action::Control)`도 확인한다. `ui: true, mouse_look: true`를 함께 주면 창이 활성화된 동안 포인터를 숨겨 고정하고 상대 이동량을 `UiInput::Look`으로 보낸다. 앱을 전환하거나 끝내면 포인터를 돌려준다. Windows와 macOS에서 지원한다. 키패드가 없는 Mac에서는 `,` `kl;` `iop` `890`이 `0` `123` `456` `789`다. [combine-magic-mvp](../../combine-magic-mvp/README.md)와 [sword-mvp](../../sword-mvp/README.md)가 이 입력을 쓴다.
 
+## 마우스와 터치 좌표
+
+`Game::physical_input()`이 `true`인 게임은 `ui` 설정 없이 `Tick::physical`에서 마우스와 터치를 받는다. 메뉴처럼 커서가 필요한 화면에서는 `pointer_captured()`가 `false`를 돌려주어야 한다.
+
+| 이벤트 | 내용 | 전달 조건 |
+|---|---|---|
+| `PhysicalInput::Pointer { x: i32, y: i32 }` | 커서의 절대 위치 | `pointer_captured() == false`, 값이 바뀔 때 |
+| `PhysicalInput::PointerLeft` | 커서가 게임 화면 밖(레터박스 포함) | 위와 같음 |
+| `PhysicalInput::Wheel { x: i32, y: i32 }` | 휠·트랙패드 스크롤 | 캡처를 풀었고 커서가 게임 화면 위 |
+| `PhysicalInput::Value { control: Control::MouseButton(n), .. }` | `n`은 0 왼쪽, 1 오른쪽, 2 가운데. 값은 `FULL_SCALE` 또는 0 | 캡처 여부와 무관 |
+| `PhysicalInput::Touch { id: u8, phase: PointerPhase, x, y }` | 손가락이나 펜 하나 | 캡처 여부와 무관 |
+
+좌표는 `render_resolution()` 기준이며 왼쪽 위가 `(0, 0)`이다. 1920×1080이면 `x`는 0..=1919, `y`는 0..=1079다. 창 크기, 레터박스, Retina·DPI 배율은 호스트가 변환한다. `render_resolution()`이 `None`이면 캔버스의 논리 크기를 쓴다. 캔버스를 다른 크기로 만들었다면 게임에서 비율을 맞춘다.
+
+커서가 가만히 있어도 캡처를 풀거나 화면 크기가 바뀌면 현재 위치를 다시 보낸다. 버튼 이벤트 앞에는 그 클릭의 위치가 온다. 버튼은 레터박스에서 눌러도 전달되므로, `PointerLeft` 상태의 클릭은 게임에서 무시한다.
+
+휠은 한 칸이 `actions::WHEEL_NOTCH`(120)다. `y`가 양수면 아래(목록의 뒤쪽), `x`가 양수면 오른쪽이다. 운영체제의 스크롤 방향 설정을 따른다. 트랙패드는 120보다 작은 값을 여러 번 보내므로 누적해서 쓴다. macOS와 브라우저의 가속 설정에 따라 한 번에 여러 칸이 올 수 있다.
+
+터치의 `id`는 `Down`부터 `Up`이나 `Cancel`까지 같다. 터치는 게임 화면 안에서 시작해야 하며, 밖으로 나가면 좌표를 가장자리에 고정한다. `PhysicalInput::Reset`을 받으면 추가 이벤트 없이 모든 접촉과 커서 상태를 버린다. 터치는 `MouseButton`을 만들지 않으므로 터치도 지원할 메뉴는 `Touch`를 따로 처리한다.
+
+| 플랫폼 | 커서·휠 | 터치 |
+|---|---|---|
+| macOS | 지원 | 터치 화면 없음 |
+| Windows | 지원 | 지원. 펜도 터치로 보낸다 |
+| 웹 | 지원 | 지원. 펜도 터치로 보낸다 |
+| Switch | 없음 | 지원(최대 10개) |
+
+가상 실행(`offscreen`)과 액션 리플레이에는 이 이벤트가 없다. `ActionMapper`는 `Pointer`, `PointerLeft`, `Wheel`, `Touch`를 무시하고 기록하지 않는다. `ui`를 함께 켠 게임은 기존 `UiInput::Pointer`도 계속 받는다.
+
+```rust
+use engine::actions::{Control, PhysicalInput, WHEEL_NOTCH};
+
+#[derive(Default)]
+struct Menu {
+    cursor: Option<(i32, i32)>,
+    scrolled: i32,
+}
+
+impl Menu {
+    fn input(&mut self, input: PhysicalInput) {
+        match input {
+            PhysicalInput::Pointer { x, y } => self.cursor = Some((x, y)),
+            PhysicalInput::PointerLeft | PhysicalInput::Reset => self.cursor = None,
+            PhysicalInput::Wheel { y, .. } => self.scrolled += y,
+            PhysicalInput::Value { control: Control::MouseButton(0), value, .. } if value != 0 => {
+                if let Some((_x, _y)) = self.cursor {
+                    // 여기서 항목을 고른다.
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 쌓인 스크롤에서 온전한 칸만 꺼낸다.
+    fn steps(&mut self) -> i32 {
+        let steps = self.scrolled / WHEEL_NOTCH;
+        self.scrolled %= WHEEL_NOTCH;
+        steps
+    }
+}
+```
+
 ## 오디오
 
 `Mixer::new(Profile)`에 프로필을 선택하고 `add_clip`으로 미리 디코드한 48kHz 스테레오 f32 효과음을 등록한다. `split` 이후에는 게임 스레드의 `AudioControl`만 명령을 보내고 오디오 스레드의 `AudioRenderer`만 믹싱한다. 콜백에서 파일을 열거나 새 버퍼를 할당하지 않는다.

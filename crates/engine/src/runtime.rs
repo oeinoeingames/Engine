@@ -59,6 +59,9 @@ pub struct Tick<'a> {
 pub trait Game {
     fn tick(&mut self, world: &mut World, time: Tick<'_>, audio: &mut AudioControl) -> Flow;
     /// Request physical keyboard, pointer and gamepad events instead of legacy gameplay buttons.
+    /// Return false from `pointer_captured` to also receive the absolute cursor as
+    /// `PhysicalInput::Pointer`, in `render_resolution` coordinates (without one,
+    /// the canvas size). Touch contacts arrive in the same coordinates.
     fn physical_input(&self) -> bool {
         false
     }
@@ -268,9 +271,19 @@ impl<G: Game> Application for Runtime<G> {
         let allocations = recording.then(Allocations::read);
         let simulation = Timer::start(recording);
         let physical = self.game.physical_input() && self.action_replay.is_none();
+        let extent = physical
+            .then(|| {
+                let canvas = || self.canvas.as_ref().map(Canvas::logical_size);
+                self.game.render_resolution().or_else(canvas)
+            })
+            .flatten()
+            .unwrap_or_default();
         for event in events {
             if physical && !self.suspended {
-                if let Some(input) = event.physical() {
+                if let Some(input) = event
+                    .physical()
+                    .or_else(|| event.pointer(extent.0, extent.1))
+                {
                     self.advance_to(event.time_ns.min(now));
                     self.pending_physical
                         .push((ns_to_samples(self.elapsed), input));
@@ -542,6 +555,56 @@ mod tests {
         assert_eq!(app.update(samples_to_ns(1600), &[]), Flow::Present);
         assert_eq!(app.render_resolution(), Some((3840, 2160)));
         assert!(app.picture().overlay.is_none());
+    }
+
+    #[test]
+    fn absolute_pointer_uses_the_render_resolution() {
+        struct Probe(Option<(u32, u32)>, Vec<PhysicalInput>);
+        impl Game for Probe {
+            fn tick(&mut self, _: &mut World, t: Tick<'_>, _: &mut AudioControl) -> Flow {
+                self.1.extend_from_slice(t.physical);
+                Flow::Present
+            }
+            fn physical_input(&self) -> bool {
+                true
+            }
+            fn render_resolution(&self) -> Option<(u32, u32)> {
+                self.0
+            }
+        }
+        let event = |code, pressed| Input {
+            time_ns: 1,
+            code,
+            pressed,
+        };
+        // The canvas size applies only without a render resolution.
+        for (resolution, center) in [(Some((1920, 1080)), (960, 540)), (None, (320, 180))] {
+            let (mut app, _) = Runtime::new(
+                Probe(resolution, Vec::new()),
+                World::default(),
+                Mixer::new(Profile::Basic),
+                Canvas::scaled(640, 360, 2),
+            );
+            app.update(0, &[]);
+            app.update(
+                1,
+                &[
+                    event(0x0207_0000, 32768 | (32768 << 16)),
+                    event(0x0201_0000, 1),
+                    event(0x0208_0000, 0),
+                ],
+            );
+            app.update(samples_to_ns(1600), &[]);
+            let (x, y) = center;
+            assert_eq!(
+                app.game.1,
+                [
+                    PhysicalInput::Pointer { x, y },
+                    event(0x0201_0000, 1).physical().unwrap(),
+                    PhysicalInput::PointerLeft,
+                ]
+            );
+        }
     }
 
     #[test]

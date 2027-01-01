@@ -38,7 +38,21 @@ enum EnginePhysicalEvent {
     ENGINE_PHYSICAL_PAD_AXIS = 0x02030000,
     ENGINE_PHYSICAL_CONNECTED = 0x02040000,
     ENGINE_PHYSICAL_DISCONNECTED = 0x02050000,
-    ENGINE_PHYSICAL_RESET = 0x02060000
+    ENGINE_PHYSICAL_RESET = 0x02060000,
+    /* Absolute cursor while the game has released pointer capture. pressed packs
+       x (low 16 bits) and y (high 16) as 0..65535 across the game's picture,
+       origin top left. LEFT reports a cursor outside it. Sent on change. */
+    ENGINE_PHYSICAL_POINTER = 0x02070000,
+    ENGINE_PHYSICAL_POINTER_LEFT = 0x02080000,
+    /* Touch and pen contacts, whether or not the pointer is captured. Contact id
+       in bits 0..7, position packed like POINTER. */
+    ENGINE_PHYSICAL_TOUCH_DOWN = 0x02090000,
+    ENGINE_PHYSICAL_TOUCH_MOVE = 0x020a0000,
+    ENGINE_PHYSICAL_TOUCH_UP = 0x020b0000,
+    ENGINE_PHYSICAL_TOUCH_CANCEL = 0x020c0000,
+    /* Wheel over the picture while the pointer is not captured. Signed 16-bit
+       x (low, positive right) and y (high, positive scrolls down), 120 a notch. */
+    ENGINE_PHYSICAL_WHEEL = 0x020d0000
 };
 enum EnginePhysicalPadButton {
     ENGINE_PAD_SOUTH, ENGINE_PAD_EAST, ENGINE_PAD_WEST, ENGINE_PAD_NORTH,

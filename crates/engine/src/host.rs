@@ -329,7 +329,45 @@ impl Input {
                 PhysicalInput::Disconnected(device)
             }
             0x0206_0000 if id == 0 => PhysicalInput::Reset,
+            0x020d_0000 if id == 0 => PhysicalInput::Wheel {
+                x: i32::from(self.pressed as i16),
+                y: i32::from((self.pressed >> 16) as i16),
+            },
             _ => return None,
+        })
+    }
+    /// Decode the absolute cursor and touch contacts of a physical-input game.
+    /// The host sends positions as 0..=65535 fractions of the picture, which
+    /// map to pixels `0..width` and `0..height` of the given logical extent.
+    pub fn pointer(self, width: u32, height: u32) -> Option<crate::actions::PhysicalInput> {
+        use crate::actions::PhysicalInput;
+
+        let kind = self.code & 0xffff_0000;
+        let id = self.code as u16;
+        if self.code == 0x0208_0000 {
+            return Some(PhysicalInput::PointerLeft);
+        }
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let axis = |n: u32, size: u32| {
+            (u64::from(n) * u64::from(size) / 65535).min(u64::from(size) - 1) as i32
+        };
+        let x = axis(self.pressed & 0xffff, width);
+        let y = axis(self.pressed >> 16, height);
+        let phase = match kind {
+            0x0207_0000 if id == 0 => return Some(PhysicalInput::Pointer { x, y }),
+            0x0209_0000 => PointerPhase::Down,
+            0x020a_0000 => PointerPhase::Move,
+            0x020b_0000 => PointerPhase::Up,
+            0x020c_0000 => PointerPhase::Cancel,
+            _ => return None,
+        };
+        Some(PhysicalInput::Touch {
+            id: u8::try_from(id).ok()?,
+            phase,
+            x,
+            y,
         })
     }
     /// Decode relative pointer motion into two physical sources. Positive Y is down.
@@ -1137,7 +1175,7 @@ macro_rules! switch_entry {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, GamepadAxis, Input, Key};
+    use super::{Action, GamepadAxis, Input, Key, PointerPhase};
     use crate::actions::{
         ActionId, ActionMapper, Binding, BindingSource, ContextId, Control, DeviceId, PhysicalInput,
     };
@@ -1199,6 +1237,51 @@ mod tests {
         assert_value(&mapper, run, 0);
         assert_value(&mapper, steer, 0);
         assert_eq!(Input::new(0, Action::Lane0, true).physical(), None);
+    }
+
+    #[test]
+    fn absolute_pointer_maps_the_picture_to_logical_pixels() {
+        let at = |x: u32, y: u32| input(0x0207_0000, x | (y << 16)).pointer(1920, 1080);
+        let pointer = |x, y| Some(PhysicalInput::Pointer { x, y });
+        assert_eq!(at(0, 0), pointer(0, 0));
+        assert_eq!(at(32768, 32768), pointer(960, 540));
+        assert_eq!(at(65535, 65535), pointer(1919, 1079));
+        assert_eq!(
+            input(0x0208_0000, 0).pointer(1920, 1080),
+            Some(PhysicalInput::PointerLeft)
+        );
+        assert_eq!(input(0x0207_0000, 0).pointer(0, 0), None);
+        assert_eq!(input(0x0207_0000, 0).physical(), None);
+        assert_eq!(input(0x0207_0000, 0).ui(), None);
+        assert_eq!(input(0x0207_0000, 0).action(), None);
+        for (code, phase) in [
+            (0x0209_0003, PointerPhase::Down),
+            (0x020a_0003, PointerPhase::Move),
+            (0x020b_0003, PointerPhase::Up),
+            (0x020c_0003, PointerPhase::Cancel),
+        ] {
+            assert_eq!(
+                input(code, 32768 | (32768 << 16)).pointer(1920, 1080),
+                Some(PhysicalInput::Touch {
+                    id: 3,
+                    phase,
+                    x: 960,
+                    y: 540
+                })
+            );
+            assert_eq!(input(code, 0).physical(), None);
+            assert_eq!(input(code, 0).ui(), None);
+        }
+    }
+
+    #[test]
+    fn wheel_packs_two_signed_axes() {
+        let packed = u32::from((-30_i16) as u16) | (u32::from((-240_i16) as u16) << 16);
+        assert_eq!(
+            input(0x020d_0000, packed).physical(),
+            Some(PhysicalInput::Wheel { x: -30, y: -240 })
+        );
+        assert_eq!(input(0x020d_0000, packed).ui(), None);
     }
 
     #[test]

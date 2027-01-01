@@ -15,6 +15,9 @@ const UI = {
 const PHYSICAL = {
     KEY: 0x2000000, MOUSE: 0x2010000, BUTTON: 0x2020000, AXIS: 0x2030000,
     CONNECTED: 0x2040000, DISCONNECTED: 0x2050000, RESET: 0x2060000,
+    POINTER: 0x2070000, POINTER_LEFT: 0x2080000,
+    TOUCH_DOWN: 0x2090000, TOUCH_MOVE: 0x20a0000, TOUCH_UP: 0x20b0000, TOUCH_CANCEL: 0x20c0000,
+    WHEEL: 0x20d0000,
 };
 const KEYS = 1, LOOK = 2, RAW = 4; // EngineKeypad
 const CURSORS = ['default', 'pointer', 'text', 'crosshair', 'ew-resize', 'ns-resize', 'none'];
@@ -66,6 +69,11 @@ const PAD_BUTTONS = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
 
 const clampInt16 = v => Math.max(-32767, Math.min(32767, Math.round(v)));
 const pack = (x, y) => ((x & 0xffff) | ((y & 0xffff) << 16)) >>> 0;
+// A 0..1 picture position, rounded up so it scales back to the same pixel.
+const packPoint = (px, py) => {
+    const axis = v => Math.max(0, Math.min(65535, Math.ceil(v * 65535)));
+    return pack(axis(px), axis(py));
+};
 const ns = ms => BigInt(Math.max(0, Math.round(ms * 1e6)));
 const UNWIND = Symbol('host::run entered the browser event loop');
 
@@ -269,6 +277,9 @@ class Host {
         this.pads = Array.from({length: 4}, () => ({connected: false, buttons: 0, axes: [0, 0, 0, 0, 0, 0]}));
         this.pointers = new Map();
         this.mouseButtons = 0;
+        this.mouseAt = null; // last client position, 'left' once it leaves the canvas
+        this.pointerSent = null;
+        this.touches = new Map(); // pointerId to contact id
         this.suspended = this.paused = this.done = this.blurred = false;
         this.memoryStore = new Map();
         this.pack = new Uint8Array(0);
@@ -453,12 +464,13 @@ class Host {
         const list = this.events, last = list[list.length - 1];
         value >>>= 0;
         if (last?.action === action && last.ms <= ms) {
-            if (action === UI.RESIZE || (action & 0xff0000ff) === UI.MOVE) {
+            if (action === UI.RESIZE || action === PHYSICAL.POINTER ||
+                (action & 0xffff0000) === PHYSICAL.TOUCH_MOVE || (action & 0xff0000ff) === UI.MOVE) {
                 last.ms = ms;
                 last.value = value;
                 return true;
             }
-            if (action === UI.LOOK) {
+            if (action === UI.LOOK || action === PHYSICAL.WHEEL) {
                 const add = shift => clampInt16((last.value << (16 - shift) >> 16) + (value << (16 - shift) >> 16));
                 last.value = pack(add(0), add(16));
                 last.ms = ms;
@@ -468,7 +480,7 @@ class Host {
         const kind = action & 0xffff0000;
         const base = action & 0xff0000ff;
         const critical = (kind >= PHYSICAL.KEY && kind <= PHYSICAL.AXIS && !value) || kind === PHYSICAL.DISCONNECTED ||
-            action === PHYSICAL.RESET || [A.QUIT, A.SUSPEND, A.RESUME].includes(action) ||
+            action === PHYSICAL.RESET || kind === PHYSICAL.TOUCH_UP || kind === PHYSICAL.TOUCH_CANCEL || [A.QUIT, A.SUSPEND, A.RESUME].includes(action) ||
             base === UI.UP || base === UI.CANCEL || (action <= A.TURN_RIGHT && !value);
         if (!critical && list.length >= MAX_INPUTS - 16) {
             ++this.stats.inputDrops;
@@ -587,7 +599,14 @@ class Host {
             }
         }
         if (this.suspended) return;
+        if (!mouse && this.keypad & RAW) this.touch(event, ms);
         if (mouse && this.keypad & RAW) {
+            const left = event.type === 'pointerleave' || event.type === 'pointercancel';
+            this.mouseAt = left ? 'left' : {x: event.clientX, y: event.clientY};
+            // The click's own position precedes its button.
+            this.trackPointer(ms);
+            // A released pointer keeps reporting a drag that ends outside the canvas.
+            if (phase === UI.DOWN && !this.captured) this.canvas.setPointerCapture(event.pointerId);
             const changed = this.mouseButtons ^ event.buttons;
             for (let b = 0; b < 3; ++b)
                 if (changed & (1 << b)) this.push(PHYSICAL.MOUSE | b, event.buttons >> b & 1, ms);
@@ -607,11 +626,7 @@ class Host {
             id = 0;
             if (!mouse) while ([...this.pointers.values(), 0].includes(id)) ++id;
         }
-        const box = this.canvas.getBoundingClientRect();
-        const [x, y, w, h] = this.viewport;
-        const px = ((event.clientX - box.left) / box.width * this.canvas.width - x) / w;
-        const py = ((event.clientY - box.top) / box.height * this.canvas.height - y) / h;
-        const inside = px >= 0 && py >= 0 && px < 1 && py < 1;
+        const [px, py, inside] = this.picturePoint(event.clientX, event.clientY);
         const pressed = phase === UI.DOWN || (event.buttons & 1) !== 0;
         if (!inside && !pressed && phase !== UI.CANCEL) phase = UI.CANCEL;
         if (phase === UI.CANCEL && !this.pointers.has(event.pointerId)) return;
@@ -621,6 +636,69 @@ class Host {
         const axis = v => Math.max(0, Math.min(65535, Math.floor(v * 65535)));
         this.push(phase | (id << 8), phase === UI.CANCEL ? 0 : pack(axis(px), axis(py)), ms);
         if (phase === UI.CANCEL || (phase === UI.UP && !mouse)) this.pointers.delete(event.pointerId);
+    }
+
+    // Where a client position falls in the picture, 0..1 inside it.
+    picturePoint(clientX, clientY) {
+        const box = this.canvas.getBoundingClientRect();
+        const [x, y, w, h] = this.viewport;
+        const px = ((clientX - box.left) / box.width * this.canvas.width - x) / w;
+        const py = ((clientY - box.top) / box.height * this.canvas.height - y) / h;
+        return [px, py, px >= 0 && py >= 0 && px < 1 && py < 1];
+    }
+    // The absolute cursor, for a physical-input game that released pointer capture.
+    trackPointer(ms = performance.now()) {
+        if (!(this.keypad & RAW)) return;
+        if (this.captured || this.suspended || this.looking) {
+            this.pointerSent = null; // report again on the next release
+            return;
+        }
+        if (!this.mouseAt || !this.viewport) return;
+        let next = 'left';
+        if (this.mouseAt !== 'left') {
+            const [px, py, inside] = this.picturePoint(this.mouseAt.x, this.mouseAt.y);
+            if (inside) next = packPoint(px, py);
+        }
+        if (next === this.pointerSent) return;
+        const sent = next === 'left' ? this.push(PHYSICAL.POINTER_LEFT, 0, ms)
+            : this.push(PHYSICAL.POINTER, next, ms);
+        if (sent) this.pointerSent = next;
+    }
+
+    // A finger or pen, for a physical-input game.
+    touch(event, ms) {
+        if (!this.viewport) return;
+        const [px, py, inside] = this.picturePoint(event.clientX, event.clientY);
+        let id = this.touches.get(event.pointerId), kind;
+        if (event.type === 'pointerdown') {
+            if (!inside || id !== undefined) return;
+            const used = [...this.touches.values()];
+            for (id = 0; used.includes(id);) ++id;
+            kind = PHYSICAL.TOUCH_DOWN;
+        } else if (id === undefined) return;
+        else if (event.type === 'pointermove') kind = PHYSICAL.TOUCH_MOVE;
+        else if (event.type === 'pointerup') kind = PHYSICAL.TOUCH_UP;
+        else kind = PHYSICAL.TOUCH_CANCEL; // pointercancel, or a leave without an up
+        if (!this.push(kind | id, packPoint(px, py), ms)) return;
+        if (kind === PHYSICAL.TOUCH_DOWN) {
+            this.canvas.setPointerCapture(event.pointerId);
+            this.touches.set(event.pointerId, id);
+        } else if (kind !== PHYSICAL.TOUCH_MOVE) this.touches.delete(event.pointerId);
+    }
+
+    // 120 units a notch, positive right and down.
+    wheel(event) {
+        if (!(this.keypad & RAW) || this.captured || this.suspended || this.looking) return;
+        const ms = this.time(event);
+        this.mouseAt = {x: event.clientX, y: event.clientY};
+        this.trackPointer(ms);
+        if (typeof this.pointerSent !== 'number') return; // outside the picture
+        event.preventDefault(); // the game scrolls, not the page
+        // wheelDelta is 120 a notch in Chrome and Safari. Elsewhere 100 px or 3 lines make one.
+        const scale = [1.2, 40, 360][event.deltaMode];
+        const units = (legacy, delta) => clampInt16(legacy ? -legacy : delta * scale);
+        const x = units(event.wheelDeltaX, event.deltaX), y = units(event.wheelDeltaY, event.deltaY);
+        if (x || y) this.push(PHYSICAL.WHEEL, pack(x, y), ms);
     }
 
     pollPads() {
@@ -692,12 +770,16 @@ class Host {
         on(canvas, 'blur', () => {
             this.releaseKeys();
             if (this.keypad & RAW) this.push(PHYSICAL.RESET, 0);
+            this.touches.clear();
         });
         for (const [type, phase] of [['pointermove', UI.MOVE], ['pointerdown', UI.DOWN], ['pointerup', UI.UP],
                                      ['pointercancel', UI.CANCEL], ['pointerleave', UI.CANCEL]])
             on(canvas, type, e => {
                 if (type !== 'pointerleave' || !(e.buttons & 1)) this.pointer(e, phase);
             });
+        on(canvas, 'wheel', e => this.wheel(e), {passive: false});
+        // A middle click would otherwise start the browser's autoscroll.
+        on(canvas, 'mousedown', e => { if (e.button === 1 && this.keypad & RAW) e.preventDefault(); });
         // Browsers start audio on the end of a touch.
         on(canvas, 'touchend', () => this.output.unlock(), {passive: true});
         on(canvas, 'contextmenu', e => e.preventDefault());
@@ -726,6 +808,8 @@ class Host {
             this.padHeld.forEach((held, action) => { if (held) this.push(action, 0); });
             this.padHeld.fill(0);
             this.navigation = this.mouseButtons = 0;
+            this.pointerSent = null;
+            this.touches.clear();
             if (this.keypad & RAW) this.push(PHYSICAL.RESET, 0);
             this.pads.forEach(p => Object.assign(p, {connected: false, buttons: 0, axes: [0, 0, 0, 0, 0, 0]}));
         }
@@ -788,6 +872,8 @@ class Host {
             this.measure();
         }
         this.arrange();
+        // Covers a resize or capture release under a still mouse.
+        this.trackPointer();
         this.pollPads();
         this.output.pump();
         if (!this.step(true)) return;

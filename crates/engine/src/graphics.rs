@@ -298,6 +298,11 @@ impl Canvas {
     pub fn height(&self) -> u32 {
         self.height
     }
+    /// The size in drawing units, which differs from pixels for a scaled canvas.
+    pub(crate) fn logical_size(&self) -> (u32, u32) {
+        let density = self.density as u32;
+        (self.width / density, self.height / density)
+    }
     pub fn clear(&mut self, color: u32) {
         self.revision = self.revision.wrapping_add(1);
         if !self.deferred {
