@@ -1,5 +1,6 @@
 //! Host-only asset conversion. The game binary never decodes PNG, WebP, glTF or WAV.
 use anyhow::{bail, ensure, Context, Result};
+#[cfg(feature = "webp-tools")]
 use image::{codecs::webp::WebPDecoder, DynamicImage, ImageDecoder};
 use std::{
     fs,
@@ -32,13 +33,44 @@ pub fn asset_path(root: &Path, path: &Path) -> Result<PathBuf> {
 pub fn read_image(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     let mut magic = Vec::with_capacity(12);
     fs::File::open(path)?.take(12).read_to_end(&mut magic)?;
-    if magic.starts_with(b"RIFF") && magic.get(8..) == Some(b"WEBP".as_slice()) {
+    if is_webp(&magic) {
         read_webp(path)
     } else {
         read_png(path)
     }
 }
 
+fn is_webp(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice())
+}
+
+/// The file itself, if it is a lossy WebP whose bytes a package can reuse.
+#[cfg(feature = "webp-tools")]
+pub fn lossy_webp(path: &Path) -> Result<Option<Vec<u8>>> {
+    let bytes = fs::read(path)?;
+    if !is_webp(&bytes) {
+        return Ok(None);
+    }
+    // Chunks are a four byte name, a length and a payload padded to even size.
+    let mut at = 12;
+    while let Some(head) = bytes.get(at..at + 8) {
+        match &head[..4] {
+            b"VP8 " => return Ok(Some(bytes)),
+            b"VP8L" => break,
+            _ => {}
+        }
+        let size = u32::from_le_bytes(head[4..].try_into()?) as usize;
+        at = at.saturating_add(8 + size + size % 2);
+    }
+    Ok(None)
+}
+
+#[cfg(not(feature = "webp-tools"))]
+fn read_webp(_: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    anyhow::bail!("this build cannot import WebP images")
+}
+
+#[cfg(feature = "webp-tools")]
 fn read_webp(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     let decoder = WebPDecoder::new(BufReader::new(fs::File::open(path)?))?;
     ensure!(!decoder.has_animation(), "animated WebP is not supported");
@@ -226,6 +258,21 @@ mod tests {
         assert!((217..=218).contains(&n[0]) && n[0] == n[1]);
     }
 
+    #[cfg(feature = "webp-tools")]
+    #[test]
+    fn lossy_and_lossless_webp_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.webp");
+        let pixels = [200u8; 16 * 16 * 4];
+        let encoder = webp::Encoder::from_rgba(&pixels, 16, 16);
+        fs::write(&file, &*encoder.encode(80.)).unwrap();
+        assert!(lossy_webp(&file).unwrap().is_some());
+        fs::write(&file, &*encoder.encode_lossless()).unwrap();
+        assert!(lossy_webp(&file).unwrap().is_none());
+        write_png(&file, 16, 16, &pixels).unwrap();
+        assert!(lossy_webp(&file).unwrap().is_none());
+    }
+    #[cfg(feature = "webp-tools")]
     #[test]
     fn webp_and_png_decode_to_the_same_rgba() {
         let dir = tempfile::tempdir().unwrap();

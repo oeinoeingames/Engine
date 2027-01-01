@@ -8,13 +8,18 @@ crate-type = ["rlib", "staticlib"]
 
 [features]
 spatial = ["engine/spatial"]
-default = ["spatial", "std", "3d"]
+default = ["spatial", "std", "3d", "webp"]
 std = ["engine/std"]
+# Decoder for WebP textures in packages. Bundles without any leave it out.
+webp = ["std", "dep:image-webp"]
+# Without std, the C host decodes instead (platform/switch/webp.c).
+webp-host = []
 3d = ["engine/3d"]
 host = ["engine/host"]
 
 [dependencies]
 engine = { path = "../engine", default-features = false, features = ["frame-dump"] }
 libm = "0.2"
+image-webp = { version = "0.2", optional = true }
 serde = { version = "1", default-features = false, features = ["derive","alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }

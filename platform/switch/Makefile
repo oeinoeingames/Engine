@@ -24,6 +24,10 @@ endif
 ifeq ($(FLAT),1)
 override BUILD := $(BUILD)-flat
 endif
+# WEBP=1 links libwebp, for packages that hold WebP textures.
+ifeq ($(WEBP),1)
+override BUILD := $(BUILD)-webp
+endif
 # VIDEO=file.mp4 links the FFmpeg decoder and packs the file into RomFS.
 ifneq ($(strip $(VIDEO)),)
 override BUILD := $(BUILD)-video
@@ -44,6 +48,10 @@ LDFLAGS := -specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(TARGET).map
 OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(BUILD)/quads.o $(BUILD)/video.o $(GAME_INPUT) $(ZIG_OBJ)
 LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 LIBS := -ldeko3d -lnx -lm
+ifeq ($(WEBP),1)
+OFILES += $(BUILD)/webp.o
+LIBS := -lwebp $(LIBS)
+endif
 ifneq ($(strip $(VIDEO)),)
 CFLAGS += -DENGINE_VIDEO
 # VIDEO_SOFTWARE=1 keeps decoding on the CPU, for comparison.
@@ -151,6 +159,14 @@ clean:
 check-arm64: $(GAME_LIB)
 	@mkdir -p build-arm
 	python3 $(ROOT)/tests/arm_inputs.py > build-arm/arm_inputs.h
+ifeq ($(WEBP),1)
+	$(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-objcopy \
+	    --redefine-sym pthread_mutex_lock=webp_check_lock \
+	    --redefine-sym pthread_mutex_unlock=webp_check_unlock \
+	    $(PORTLIBS)/lib/libwebp.a build-arm/libwebp.a
+endif
 	/usr/bin/gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I$(ROOT)/include -Ibuild-arm \
-	    $(ROOT)/tests/arm64_host.c network.c $(ROOT)/platform/video/video.c $(GAME_LIB) -lm -o build-arm/verify
+	    $(ROOT)/tests/arm64_host.c network.c $(ROOT)/platform/video/video.c $(GAME_LIB) \
+	    $(if $(filter 1,$(WEBP)),webp.c $(ROOT)/tests/arm64_webp_locks.c -I$(PORTLIBS)/include build-arm/libwebp.a) \
+	    -lm -o build-arm/verify
 	build-arm/verify $(if $(PAK),$(PAK),$(ROOT)/dist/game.pak) $(STAGE_PAK)

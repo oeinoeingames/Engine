@@ -58,6 +58,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "webp": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["background", "albedo", "normal", "aux"]
+          },
+          "description": "Textures stored as lossless WebP in the package to save storage. Others stay raw RGBA"
+        },
         "background": {
           "$ref": "#/$defs/path",
           "description": "2D PNG or WebP"

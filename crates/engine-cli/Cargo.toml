@@ -9,8 +9,12 @@ path = "src/main.rs"
 
 [features]
 spatial = ["engine/spatial", "game/spatial"]
-default = ["spatial", "3d", "host"]
-3d = ["engine/3d", "game/3d", "image/jpeg","image/hdr","image/exr","image/tga","image/bmp","dep:gltf","dep:half"]
+default = ["spatial", "3d", "host", "webp-tools"]
+# Loading WebP textures from a package. Game bundles enable only this, if needed.
+webp = ["game/webp"]
+# Importing WebP sources and writing WebP textures. Not shipped in game bundles.
+webp-tools = ["webp", "dep:image", "image/webp", "dep:webp"]
+3d = ["engine/3d", "game/3d", "dep:image","image/jpeg","image/hdr","image/exr","image/tga","image/bmp","dep:gltf","dep:half"]
 host = ["engine/host", "game/host"]
 
 [dependencies]
@@ -29,5 +33,6 @@ hound = "3.5"
 
 tempfile = "3"
 jpeg-encoder = "0.6"
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+image = { optional = true, version = "0.25", default-features = false, features = ["png"] }
+webp = { version = "0.3", default-features = false, optional = true }
 half = {optional=true,version="2.7"}

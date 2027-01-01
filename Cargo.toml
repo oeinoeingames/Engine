@@ -23,6 +23,12 @@ default-members = ["crates/engine-cli"]
 edition = "2021"
 version = "0.1.0"
 
+# Packages can hold WebP textures. Unoptimized decoding makes dev runs slow to start.
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3
+
 [profile.release]
 panic = "abort"
 lto = "thin"

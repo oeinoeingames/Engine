@@ -4,7 +4,8 @@ edition.workspace = true
 version.workspace = true
 
 [features]
-default = ["3d", "spatial"]
+default = ["3d", "spatial", "webp"]
+webp = ["game/webp"]
 3d = ["engine/3d", "game/3d"]
 spatial = ["engine/spatial", "game/spatial"]
 

@@ -130,7 +130,7 @@ fn read<R: ReadAt>(
     entry: Entry,
     limit: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    if entry.size > limit {
+    if entry.size.max(entry.loaded_size()) > limit {
         return Err("asset size exceeds streaming budget");
     }
     let mut data = Vec::new();
@@ -140,14 +140,78 @@ fn read<R: ReadAt>(
     stream
         .chunk(entry.id, entry.level, 0, &mut data)
         .map_err(|_| "asset checksum or I/O failure")?;
+    if entry.kind == Kind::TextureWebp {
+        return decode_webp(entry, &data);
+    }
     Ok(data)
+}
+#[cfg(feature = "webp")]
+fn decode_webp(entry: Entry, data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    const BAD: &str = "invalid WebP texture";
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data)).map_err(|_| BAD)?;
+    if decoder.is_animated() || decoder.dimensions() != (entry.width, entry.height) {
+        return Err(BAD);
+    }
+    let alpha = decoder.has_alpha();
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(entry.loaded_size())
+        .map_err(|_| "asset allocation failed")?;
+    rgba.resize(entry.loaded_size(), 255);
+    let pixels = entry.loaded_size() / 4;
+    let used = if alpha { rgba.len() } else { pixels * 3 };
+    decoder.read_image(&mut rgba[..used]).map_err(|_| BAD)?;
+    if !alpha {
+        // Widen RGB to RGBA in place, from the end so nothing is overwritten early.
+        for i in (0..pixels).rev() {
+            rgba.copy_within(i * 3..i * 3 + 3, i * 4);
+            rgba[i * 4 + 3] = 255;
+        }
+    }
+    Ok(rgba)
+}
+#[cfg(all(feature = "webp-host", not(feature = "webp")))]
+fn decode_webp(entry: Entry, data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    unsafe extern "C" {
+        fn engine_webp_decode(
+            data: *const u8,
+            size: usize,
+            out: *mut u8,
+            width: u32,
+            height: u32,
+        ) -> i32;
+    }
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(entry.loaded_size())
+        .map_err(|_| "asset allocation failed")?;
+    rgba.resize(entry.loaded_size(), 0);
+    // SAFETY: the directory parser fixed loaded_size at width * height * 4,
+    // which is all the host writes. Both slices outlive the call.
+    let status = unsafe {
+        engine_webp_decode(
+            data.as_ptr(),
+            data.len(),
+            rgba.as_mut_ptr(),
+            entry.width,
+            entry.height,
+        )
+    };
+    if status != 0 {
+        return Err("invalid WebP texture");
+    }
+    Ok(rgba)
+}
+#[cfg(not(any(feature = "webp", feature = "webp-host")))]
+fn decode_webp(_: Entry, _: &[u8]) -> Result<Vec<u8>, &'static str> {
+    Err("this build has no WebP decoder")
 }
 impl<R: ReadAt> StreamedProject<R> {
     pub fn open(reader: R, total: usize, limit: usize) -> Result<Self, &'static str> {
         let mut stream = Stream::new(reader, total).map_err(|_| "invalid package directory")?;
         let lookup = |name, kind| -> Result<Option<Entry>, &'static str> {
             match stream.directory().lookup(id(name), 0) {
-                Some(e) if e.kind != kind => Err("invalid package asset kind"),
+                Some(e) if e.kind != kind && !(kind == Kind::Texture && e.is_texture()) => {
+                    Err("invalid package asset kind")
+                }
                 e => Ok(e),
             }
         };
@@ -227,8 +291,8 @@ impl<R: ReadAt> StreamedProject<R> {
             let n = directory
                 .lookup(id("normal"), e.level)
                 .ok_or("incomplete material mip")?;
-            if e.kind != Kind::Texture
-                || n.kind != Kind::Texture
+            if !e.is_texture()
+                || !n.is_texture()
                 || e.width != n.width
                 || e.height != n.height
                 || e.width > 2048
@@ -240,13 +304,13 @@ impl<R: ReadAt> StreamedProject<R> {
                 let a = directory
                     .lookup(id("aux"), e.level)
                     .ok_or("missing auxiliary mip")?;
-                if a.width != e.width || a.height != e.height || a.kind != Kind::Texture {
+                if a.width != e.width || a.height != e.height || !a.is_texture() {
                     return Err("invalid auxiliary mip");
                 }
                 aux = Some(read(&mut stream, a, cap)?);
             }
-            resident += e.size * map_count;
-            spare -= e.size * map_count * 4;
+            resident += e.loaded_size() * map_count;
+            spare -= e.loaded_size() * map_count * 4;
             Some((e, read(&mut stream, e, cap)?, read(&mut stream, n, cap)?))
         } else {
             None
@@ -257,10 +321,10 @@ impl<R: ReadAt> StreamedProject<R> {
                 .directory()
                 .fitting(id("background"), spare.min(budget.cache))
                 .ok_or("no texture mip fits the available memory")?;
-            if e.kind != Kind::Texture {
+            if !e.is_texture() {
                 return Err("invalid mip type");
             }
-            resident += e.size;
+            resident += e.loaded_size();
             Some((e, read(&mut stream, e, spare)?))
         } else {
             None
@@ -371,5 +435,43 @@ mod tests {
             decode(&f32::NAN.to_le_bytes(), &mut out[..1]),
             Err(PackError::Layout)
         );
+    }
+
+    #[cfg(feature = "webp")]
+    #[test]
+    fn webp_textures_load_as_rgba_and_budget_by_decoded_size() {
+        let config = serde_json::to_vec(&Config::default()).unwrap();
+        let chart = serde_json::to_vec(&Chart::demo()).unwrap();
+        let webp = |w: u32, h: u32, pixel: &[u8], color| {
+            let mut out = Vec::new();
+            image_webp::WebPEncoder::new(&mut out)
+                .encode(&pixel.repeat((w * h) as usize), w, h, color)
+                .unwrap();
+            out
+        };
+        // Level 0 keeps alpha, including color under transparent pixels. Level 1 is RGB only.
+        let big = webp(1600, 1000, &[9, 8, 7, 0], image_webp::ColorType::Rgba8);
+        let small = webp(800, 500, &[1, 2, 3], image_webp::ColorType::Rgb8);
+        let entry = |level, width, height, bytes| Asset {
+            id: id("background"),
+            kind: Kind::TextureWebp,
+            level,
+            width,
+            height,
+            bytes,
+        };
+        let data = encode(&mut [
+            Asset::data("config", Kind::Json, &config),
+            Asset::data("chart", Kind::Json, &chart),
+            entry(0, 1600, 1000, &big),
+            entry(1, 800, 500, &small),
+        ])
+        .unwrap();
+        for (budget, level, pixel) in [(32, 1, [1, 2, 3, 255]), (256, 0, [9, 8, 7, 0])] {
+            let stream = StreamedProject::open(data.as_slice(), data.len(), budget * MIB).unwrap();
+            assert_eq!(stream.loaded_mip(), Some(level));
+            let bytes = &stream.image.as_ref().unwrap().1;
+            assert!(bytes.as_chunks::<4>().0.iter().all(|p| *p == pixel));
+        }
     }
 }

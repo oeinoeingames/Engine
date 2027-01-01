@@ -26,4 +26,6 @@ if [ -n "${ENGINE_MANIFEST:-}" ]; then
 fi
 features=3d,spatial
 if [ "${ENGINE_2D_ONLY:-0}" = 1 ]; then features=""; fi
+# Needs the host decoder, so link with make WEBP=1.
+if [ "${ENGINE_WEBP:-0}" = 1 ]; then features="$features,webp-host"; fi
 cargo +nightly build --locked -Zbuild-std=core,alloc --release --target-dir target -p game --target aarch64-unknown-none --no-default-features --features "$features"

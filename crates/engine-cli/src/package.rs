@@ -72,6 +72,28 @@ pub(crate) fn bundle_compiler(root: &Path, dir: &Path, target: Target) -> Result
     Ok(cmd)
 }
 
+fn has_webp(pak: &[u8]) -> Result<bool> {
+    let pack =
+        engine::assets::Pack::open(pak).map_err(|e| anyhow::anyhow!("invalid package: {e:?}"))?;
+    Ok(pack
+        .directory()
+        .entries()
+        .iter()
+        .any(|e| e.kind == engine::assets::Kind::TextureWebp))
+}
+
+/// Features of the desktop player that ships with this package.
+fn player_features(pak: &[u8], flat: bool) -> Result<String> {
+    let mut features = vec!["host"];
+    if !flat {
+        features.extend(["3d", "spatial"]);
+    }
+    if has_webp(pak)? {
+        features.push("webp");
+    }
+    Ok(features.join(","))
+}
+
 fn mac(root: &Path, out: &Path, pak: &[u8], title: &str, flat: bool) -> Result<PathBuf> {
     ensure!(
         cfg!(target_os = "macos"),
@@ -79,9 +101,11 @@ fn mac(root: &Path, out: &Path, pak: &[u8], title: &str, flat: bool) -> Result<P
     );
     let mut cargo = bundle_compiler(root, root, Target::Macos)?;
     cargo.args(["build", "--release", "--locked", "-p", "engine-cli"]);
-    if flat {
-        cargo.args(["--no-default-features", "--features", "host"]);
-    }
+    cargo.args([
+        "--no-default-features",
+        "--features",
+        &player_features(pak, flat)?,
+    ]);
     // Never replace the developer's running CLI with the packaged player.
     let target = root.join("target/bundles");
     execute(cargo.arg("--target-dir").arg(&target))?;
@@ -263,10 +287,12 @@ fn switch(
     config: &game::Config,
     video: Option<&Path>,
 ) -> Result<PathBuf> {
+    let webp = has_webp(&fs::read(pak)?)?;
     let mut cross = Command::new(root.join("scripts/arm64.sh"));
     cross
         .current_dir(root)
-        .env("ENGINE_2D_ONLY", if flat { "1" } else { "0" });
+        .env("ENGINE_2D_ONLY", if flat { "1" } else { "0" })
+        .env("ENGINE_WEBP", if webp { "1" } else { "0" });
     execute(&mut cross)?;
     let path = root.join("platform/switch");
     let mut cmd = switch_make(&path);
@@ -319,6 +345,9 @@ fn switch(
     }
     if flat {
         cmd.arg("FLAT=1");
+    }
+    if webp {
+        cmd.arg("WEBP=1");
     }
     execute(
         cmd.current_dir(root)
@@ -391,9 +420,11 @@ pub fn build(
             let build = root.join("target/bundles");
             let mut cargo = windows_compiler(&root, &root, &build)?;
             cargo.args(["--locked", "-p", "engine-cli"]);
-            if flat {
-                cargo.args(["--no-default-features", "--features", "host"]);
-            }
+            cargo.args([
+                "--no-default-features",
+                "--features",
+                &player_features(bytes, flat)?,
+            ]);
             execute(&mut cargo)?;
             let name = desktop_title(&content.config.title);
             let artifact = windows_bundle(
@@ -408,9 +439,14 @@ pub fn build(
             let build = root.join("target/bundles");
             let mut cargo = crate::web::compiler(&root, &root, "build", &build)?;
             cargo.args(["--locked", "-p", "web-player"]);
-            if flat {
-                cargo.arg("--no-default-features");
+            let mut features = Vec::new();
+            if !flat {
+                features.extend(["3d", "spatial"]);
             }
+            if has_webp(bytes)? {
+                features.push("webp");
+            }
+            cargo.args(["--no-default-features", "--features", &features.join(",")]);
             execute(&mut cargo)?;
             let title = &content.config.title;
             let artifact = crate::web::package(

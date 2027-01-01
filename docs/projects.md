@@ -41,6 +41,24 @@ speed = 1.0
 | OBJ·MTL | 정적 메시, 그룹 및 재질 슬롯, 음수 인덱스, 기본색·물성·노멀·발광·마스크, 정점 색상 |
 | HDR·EXR·JPEG·PNG·WebP | 반사와 간접광용 파노라마를 거칠기별로 미리 변환. `environment_resolution` 기본 128 |
 
+### 패키지 용량 줄이기
+
+패키지의 텍스처는 기본으로 압축하지 않은 RGBA8이다. 설치 용량을 줄이려면 항목을 골라 무손실 WebP로 저장한다.
+
+```toml
+[assets]
+background = "assets/sky.png"
+webp = ["background"]
+```
+
+`background`, `albedo`, `normal`, `aux`(모델의 보조 재질 지도)를 고를 수 있고, 목록에 없는 항목은 raw로 남는다. 밉마다 따로 저장하며 raw보다 작아지지 않는 밉은 raw 그대로 둔다.
+
+압축 방식은 원본을 보고 정한다. 손실 WebP 원본은 원본 크기 밉에 파일 바이트를 그대로 넣고, 축소한 밉은 품질 90의 손실 WebP로 만든다. PNG와 무손실 WebP 원본은 모든 밉을 무손실로 저장한다.
+
+게임 번들의 실행 파일에는 패키지에 WebP 항목이 있을 때만 디코더를 넣는다. 원본 가져오기와 인코더(`webp-tools` feature)는 게임 번들에 넣지 않는다.
+
+게임은 불러올 때 CPU에서 한 번 풀어 메모리에 올린다. 디스크 용량만 줄고 실행 중 메모리는 같으며 로딩 시간은 늘 수 있다. Switch에서는 C 호스트가 devkitPro의 libwebp로 푼다(`scripts/arm64.sh`에 `ENGINE_WEBP=1`, make에 `WEBP=1`. `build --target switch`가 자동으로 넘긴다).
+
 `build --target pak`은 `RELAYPK1` 헤더와 정렬한 디렉터리, 8바이트 경계로 정렬된 데이터가 들어 있는 파일을 쓴다. 디렉터리의 안정적인 이름 ID, 종류, 레벨, 크기, 오프셋과 내용 검사값은 [assets.rs](../crates/engine/src/assets.rs)에서 정의한다. `validate`는 전체 데이터와 예산을 확인한다. 스위치 RomFS와 데스크톱의 `--pak`은 시작할 때 필요한 밉만 읽는다. WAV를 변환할 때 1,024프레임마다 검사값을 기록하고 재생 중인 블록에서 확인한다. FNV 검사값은 파일 손상 탐지용이다.
 
 ## 채보와 시간

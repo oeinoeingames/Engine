@@ -23,6 +23,8 @@ pub enum Kind {
     Music = 2,
     Mesh = 3,
     Json = 4,
+    /// A texture stored as lossless WebP. `width` and `height` are the decoded size.
+    TextureWebp = 5,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
@@ -34,6 +36,19 @@ pub struct Entry {
     pub offset: usize,
     pub size: usize,
     pub checksum: u64,
+}
+impl Entry {
+    pub fn is_texture(&self) -> bool {
+        matches!(self.kind, Kind::Texture | Kind::TextureWebp)
+    }
+    /// Bytes the asset occupies once loaded. Textures are RGBA8 in memory.
+    pub fn loaded_size(&self) -> usize {
+        if self.is_texture() {
+            self.width as usize * self.height as usize * 4
+        } else {
+            self.size
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackError {
@@ -143,6 +158,7 @@ impl Directory {
                 2 => Kind::Music,
                 3 => Kind::Mesh,
                 4 => Kind::Json,
+                5 => Kind::TextureWebp,
                 _ => return Err(PackError::UnknownKind),
             };
             let e = Entry {
@@ -167,12 +183,13 @@ impl Directory {
             if pos > total {
                 return Err(PackError::Size);
             }
-            if kind == Kind::Texture
+            if e.is_texture()
                 && (e.width == 0
                     || e.height == 0
                     || e.width > 16384
                     || e.height > 16384
-                    || (e.width as usize * e.height as usize * 4) != e.size)
+                    || e.size == 0
+                    || (kind == Kind::Texture && e.loaded_size() != e.size))
             {
                 return Err(PackError::Layout);
             }
@@ -202,7 +219,7 @@ impl Directory {
         self.entries[first..]
             .iter()
             .take_while(|e| e.id == id)
-            .find(|e| e.size <= budget)
+            .find(|e| e.loaded_size() <= budget)
             .copied()
     }
 }

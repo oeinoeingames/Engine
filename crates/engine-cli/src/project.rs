@@ -24,6 +24,111 @@ struct Sources {
     /// Silent background animation, shipped beside the package rather than in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     video: Option<PathBuf>,
+    /// Textures stored as lossless WebP in the package instead of raw RGBA.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    webp: Vec<WebpAsset>,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+enum WebpAsset {
+    Background,
+    Albedo,
+    Normal,
+    Aux,
+}
+#[cfg(feature = "webp-tools")]
+impl WebpAsset {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Albedo => "albedo",
+            Self::Normal => "normal",
+            Self::Aux => "aux",
+        }
+    }
+}
+/// Quality of the smaller mips made from a lossy WebP source.
+#[cfg(feature = "webp-tools")]
+const LOSSY_MIP_QUALITY: f32 = 90.;
+
+/// Replace the listed textures with WebP wherever that is actually smaller.
+/// A lossy source is stored as it is, and its mips are encoded lossy too.
+#[cfg(feature = "webp-tools")]
+fn store_webp(
+    parts: &mut [Asset<'_>],
+    names: &[WebpAsset],
+    sources: &[(WebpAsset, PathBuf)],
+) -> Result<Vec<(usize, Vec<u8>)>> {
+    let mut encoded = Vec::new();
+    for &name in names {
+        let found: Vec<_> = (0..parts.len())
+            .filter(|&i| parts[i].id == id(name.name()) && parts[i].kind == Kind::Texture)
+            .collect();
+        ensure!(
+            !found.is_empty(),
+            "assets.webp lists {:?}, but the project has no such texture",
+            name.name()
+        );
+        let lossy = match sources.iter().find(|s| s.0.name() == name.name()) {
+            Some((_, path)) => import::lossy_webp(path)?
+                .map(|bytes| {
+                    let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                        .with_guessed_format()?
+                        .into_dimensions()?;
+                    anyhow::Ok((size, bytes))
+                })
+                .transpose()?,
+            None => None,
+        };
+        for i in found {
+            let part = &parts[i];
+            // WebP cannot describe images wider or taller than this.
+            if part.width > 16383 || part.height > 16383 {
+                continue;
+            }
+            let bytes = match &lossy {
+                // Only an unscaled mip has the size of its source.
+                Some((size, source)) if *size == (part.width, part.height) => source.clone(),
+                Some(_) => encode_lossy(part)?,
+                None => {
+                    let mut bytes = Vec::new();
+                    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+                        .encode(
+                            part.bytes,
+                            part.width,
+                            part.height,
+                            image::ExtendedColorType::Rgba8,
+                        )
+                        .with_context(|| format!("encoding {} as WebP", name.name()))?;
+                    bytes
+                }
+            };
+            if bytes.len() < part.bytes.len() {
+                encoded.push((i, bytes));
+            }
+        }
+    }
+    Ok(encoded)
+}
+#[cfg(feature = "webp-tools")]
+fn encode_lossy(part: &Asset<'_>) -> Result<Vec<u8>> {
+    let mut config = webp::WebPConfig::new().map_err(|_| anyhow!("libwebp version mismatch"))?;
+    config.quality = LOSSY_MIP_QUALITY;
+    // Keep color under transparent pixels: material maps put data in alpha.
+    config.exact = 1;
+    let memory = webp::Encoder::from_rgba(part.bytes, part.width, part.height)
+        .encode_advanced(&config)
+        .map_err(|e| anyhow!("WebP encoding failed: {e:?}"))?;
+    Ok(memory.to_vec())
+}
+#[cfg(not(feature = "webp-tools"))]
+fn store_webp(
+    _: &mut [Asset<'_>],
+    names: &[WebpAsset],
+    _: &[(WebpAsset, PathBuf)],
+) -> Result<Vec<(usize, Vec<u8>)>> {
+    ensure!(names.is_empty(), "this build cannot write WebP textures");
+    Ok(Vec::new())
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -279,6 +384,16 @@ pub fn compile(dir: &Path, overrides: &Overrides, switch: bool) -> Result<Vec<u8
         Asset::data("config", Kind::Json, &cfg),
         Asset::data("chart", Kind::Json, &chart),
     ];
+    let mut sources = Vec::new();
+    for (name, path) in [
+        (WebpAsset::Background, &p.assets.background),
+        (WebpAsset::Albedo, &p.assets.albedo),
+        (WebpAsset::Normal, &p.assets.normal),
+    ] {
+        if let Some(path) = path {
+            sources.push((name, import::asset_path(&root, path)?));
+        }
+    }
     let mut levels = Vec::new();
     if let Some(path) = p.assets.background {
         let (mut w, mut h, mut bytes) =
@@ -446,6 +561,11 @@ pub fn compile(dir: &Path, overrides: &Overrides, switch: bool) -> Result<Vec<u8
         )?
         .encode();
         parts.push(Asset::data("environment", Kind::Data, &environment));
+    }
+    let webp = store_webp(&mut parts, &p.assets.webp, &sources)?;
+    for (i, bytes) in &webp {
+        parts[*i].kind = Kind::TextureWebp;
+        parts[*i].bytes = bytes;
     }
     let data = encode(&mut parts).map_err(|e| anyhow!("pack encoding failed: {e:?}"))?;
     Ok(data)

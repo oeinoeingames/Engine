@@ -26,6 +26,8 @@ platform/switch/build-local.py SMOKE=1
 
 Use `CHECK=1` with a game pack to enable automatic playback and produce either `sdmc:/switch/night-relay-2d.json` or `sdmc:/switch/night-relay-3d.json`. Build both with `scripts/package.sh switch`, then launch the two Check builds on the console. The measurement builds leave player scores untouched. To record a normal session, put a single 1 in `sdmc:/switch/night-relay.record` before starting the example. On exit, the host writes `night-relay-2d-input.json` or `night-relay-3d-input.json` beside the marker. See the hardware checklist for replay commands.
 
+A package with WebP textures needs both `ENGINE_WEBP=1 scripts/arm64.sh` and `make WEBP=1`, which links the decoder in `webp.c` with devkitPro's `libwebp`. `engine build --target switch` sets both when the package needs them.
+
 Use `ENGINE_2D_ONLY=1 scripts/arm64.sh` with `FLAT=1` to remove the stage and spatial mixer. Rebuild the full archive before a full link. The world pass scales between 720, 540, 450 and 360 pixels vertically, keeping the 720p UI sharp. Six GPU samples over 28 ms reduce resolution and 120 samples under 16 ms restore one step. A change triggers a 30-frame cooldown.
 
 The smoke target builds `platform/switch/night-relay-smoke.nro` from a C game entry with the same graphics, audio and input host. It draws an atlas-textured triangle with an alpha cutout and environment reflections, composites a translucent UI, requests eight profiling rows, and plays a quiet test tone. It exits after 300 frames or when B is pressed. The native devkitPro command also accepts `SMOKE=1`.
