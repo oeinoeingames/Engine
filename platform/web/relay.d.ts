@@ -7,8 +7,12 @@ export interface StartOptions {
   wasm: Source | WebAssembly.Module | Promise<Source | WebAssembly.Module>;
   /** game.pak, needed only by engine.toml rhythm projects. */
   pack?: Source | Promise<Source>;
+  /** Extra wasm import modules declared by the game. `memory` is the game's memory. */
+  imports?(memory: () => WebAssembly.Memory): WebAssembly.Imports;
   /** Where saves go. Defaults to localStorage. */
   storage?: Pick<Storage, "getItem" | "setItem">;
+  /** URL for a video the game opens by path. Defaults to the path itself; "" skips it. */
+  video?(path: string): string;
   /** Called once when the game ends, with null after a normal exit. */
   onExit?(error: Error | null): void;
   /** Called when the running game fails. Defaults to console.error. */

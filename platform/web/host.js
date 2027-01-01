@@ -97,6 +97,80 @@ async function bytes(source) {
     return source ? new Uint8Array(source) : new Uint8Array(0);
 }
 
+// A muted <video> that follows the game's clock (platform/video/video.c on other hosts).
+// frame() returns 1 with a new picture, 0 to keep the last one and -1 for none.
+class Movie {
+    constructor(url, width, height) {
+        this.width = width;
+        this.height = height;
+        this.time = this.moved = 0;
+        this.drawn = -1; // media time of the picture the game holds
+        this.decoded = 0;
+        const el = this.element = document.createElement('video');
+        el.muted = true;
+        el.playsInline = true;
+        el.preload = 'auto';
+        el.crossOrigin = 'anonymous';
+        el.addEventListener('error', () => {
+            this.failed = true;
+            console.warn(`Relay: cannot play video ${url}`, el.error?.message ?? '');
+        });
+        el.src = url;
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        this.context = canvas.getContext('2d', {alpha: false, willReadFrequently: true});
+    }
+    get duration() {
+        return Number.isFinite(this.element.duration) ? this.element.duration : 0;
+    }
+    frame(time, out) {
+        const el = this.element, now = performance.now();
+        const jumped = time < this.time || time > this.time + 1;
+        if (time !== this.time) this.moved = now;
+        this.time = time;
+        this.asked = true;
+        if (this.failed) return -1;
+        if (jumped) this.drawn = -1;
+        if (!el.readyState) return -1; // no metadata yet
+        const end = this.duration ? this.duration - 0.001 : Infinity;
+        const target = Math.min(time, end);
+        // The game clock moves in steps, so only a longer stop counts as paused.
+        const running = now - this.moved < 150 && time < end;
+        const drift = target - el.currentTime;
+        if (!el.seeking && (Math.abs(drift) > (running ? 0.3 : 0.05) || (jumped && drift !== 0)))
+            el.currentTime = target;
+        if (running) {
+            el.playbackRate = Math.min(1.1, Math.max(0.9, 1 + drift * 0.5));
+            if (el.paused) el.play().catch(() => {});
+        } else {
+            this.pause();
+        }
+        if (el.seeking || el.readyState < 2) return this.drawn < 0 ? -1 : 0;
+        if (el.currentTime === this.drawn) return 0;
+        try {
+            this.context.drawImage(el, 0, 0, this.width, this.height);
+            out().set(this.context.getImageData(0, 0, this.width, this.height).data);
+        } catch (error) {
+            // A page opened from disk may not read the pixels.
+            console.warn('Relay: cannot read video pixels', error);
+            this.failed = true;
+            return -1;
+        }
+        this.drawn = el.currentTime;
+        ++this.decoded;
+        return 1;
+    }
+    pause() {
+        if (!this.element.paused) this.element.pause();
+    }
+    close() {
+        this.pause();
+        this.element.removeAttribute('src');
+        this.element.load();
+    }
+}
+
 // Mixes on the main thread a little ahead of the output clock.
 class Output {
     constructor(host, block) {
@@ -198,6 +272,8 @@ class Host {
         this.suspended = this.paused = this.done = this.blurred = false;
         this.memoryStore = new Map();
         this.pack = new Uint8Array(0);
+        this.movies = new Map();
+        this.movieId = 0;
     }
 
     imports() {
@@ -264,6 +340,27 @@ class Host {
                     this.memoryStore.set(key, btoa(raw));
                     return 0;
                 }
+            },
+            engine_video_open: (path, width, height) => {
+                const name = cstring(path);
+                const url = this.settings.video ? this.settings.video(name) : name;
+                if (!url) return 0;
+                this.movies.set(++this.movieId, new Movie(url, width, height));
+                return this.movieId;
+            },
+            engine_video_duration_ns: id => BigInt(Math.round((this.movies.get(id)?.duration ?? 0) * 1e9)),
+            engine_video_frame: (id, time, out) => {
+                const movie = this.movies.get(id);
+                if (!movie) return -1;
+                return movie.frame(Number(time) / 1e9, () => this.view(out, movie.width * movie.height * 4));
+            },
+            engine_video_stats: (id, out) => {
+                // EngineVideoStats: decoder (2 = OS), decode_us, decoded, skipped.
+                new Uint32Array(this.memory.buffer, out, 4).set([2, 0, this.movies.get(id)?.decoded ?? 0, 0]);
+            },
+            engine_video_close: id => {
+                this.movies.get(id)?.close();
+                this.movies.delete(id);
             },
             engine_asset_size: () => this.pack.length,
             engine_asset_read: (offset, out, count) => {
@@ -625,6 +722,7 @@ class Host {
         this.push(suspended ? A.SUSPEND : A.RESUME, 1);
         if (suspended) {
             this.output.suspend();
+            this.movies.forEach(movie => movie.pause());
             this.syncLock();
             // Hidden pages receive no animation frames.
             this.step(false);
@@ -682,6 +780,11 @@ class Host {
         this.pollPads();
         this.output.pump();
         if (!this.step(true)) return;
+        // A video the game stopped asking about stops playing.
+        for (const movie of this.movies.values()) {
+            if (!movie.asked && performance.now() - movie.moved > 150) movie.pause();
+            movie.asked = false;
+        }
         this.syncLock();
         this.renderer.draw(this.frame(), this.size, this.viewport, this.view3d);
         this.output.pump();
@@ -727,6 +830,8 @@ class Host {
         this.observer?.disconnect();
         cancelAnimationFrame(this.request);
         this.output?.close();
+        this.movies.forEach(movie => movie.close());
+        this.movies.clear();
         if (document.pointerLockElement === this.canvas) document.exitPointerLock();
         this.canvas.style.cursor = '';
         this.renderer?.dispose();
@@ -745,7 +850,9 @@ export async function start(options) {
     const [module, pack] = await Promise.all([compile(options.wasm), bytes(options.pack)]);
     host.pack = pack;
     try {
-        host.launch(await WebAssembly.instantiate(module, host.imports()));
+        // Games may bring their own import modules, e.g. to stream assets.
+        const extra = options.imports?.(() => host.memory) ?? {};
+        host.launch(await WebAssembly.instantiate(module, {...extra, ...host.imports()}));
     } catch (error) {
         host.settings = {};
         if (host.update) host.finish();

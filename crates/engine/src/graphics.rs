@@ -96,6 +96,7 @@ pub struct Texture<'a> {
     key: u64,
     revision: u32,
     retained: bool,
+    opaque_pixels: bool,
 }
 impl<'a> Texture<'a> {
     pub fn new(width: u32, height: u32, bytes: &'a [u8]) -> Option<Self> {
@@ -106,6 +107,7 @@ impl<'a> Texture<'a> {
             key: 0,
             revision: 0,
             retained: false,
+            opaque_pixels: false,
         })
     }
     /// Name the content so a GPU host uploads it once. Keep `key` (from
@@ -115,6 +117,13 @@ impl<'a> Texture<'a> {
         Self {
             key,
             revision,
+            ..self
+        }
+    }
+    /// Every pixel has alpha 255, so the CPU can enlarge it much faster.
+    pub(crate) fn opaque_pixels(self) -> Self {
+        Self {
+            opaque_pixels: true,
             ..self
         }
     }
@@ -143,6 +152,8 @@ pub fn texture_key() -> u64 {
 }
 /// Quad flag: the caller keeps the pixels alive. Hosts ignore it.
 const RETAINED: u32 = 0x100;
+/// Quad flag: every source pixel has alpha 255.
+const OPAQUE: u32 = 0x200;
 /// A deferred canvas's own copy of an image it was asked to draw.
 struct Held {
     pixels: Box<[u8]>,
@@ -352,6 +363,7 @@ impl Canvas {
             key: self.key,
             revision: self.revision,
             retained: false,
+            opaque_pixels: false,
         }
     }
     pub fn resident_bytes(&self) -> usize {
@@ -499,7 +511,9 @@ impl<'tex> DrawList<'_, 'tex> {
             source,
             dest,
             clip: self.clip,
-            flags: flip as u32 | if texture.retained { RETAINED } else { 0 },
+            flags: flip as u32
+                | if texture.retained { RETAINED } else { 0 }
+                | if texture.opaque_pixels { OPAQUE } else { 0 },
             order: 0,
         });
         true

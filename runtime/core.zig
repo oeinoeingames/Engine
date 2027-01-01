@@ -275,6 +275,53 @@ fn uniform(src: [*]align(1) const u32, pitch: u32, r: Rect) ?u32 {
     return first;
 }
 
+const OPAQUE: u32 = 0x200; // Quad flag: every source texel has alpha 255
+const LINE = 4096; // widest source row and destination span of the opaque path
+
+// Mix two packed colours, two channels per multiply. `w` is 0...256.
+inline fn lerp(a: u32, b: u32, w: u32) u32 {
+    const rb = ((a & 0x00ff00ff) * (256 - w) + (b & 0x00ff00ff) * w + 0x00800080) >> 8;
+    const ga = ((a >> 8) & 0x00ff00ff) * (256 - w) + ((b >> 8) & 0x00ff00ff) * w + 0x00800080;
+    return (rb & 0x00ff00ff) | (ga & 0xff00ff00);
+}
+
+// The bilinear sample position of one output pixel in 24.8 source coordinates.
+fn position(out_off: i64, ssize: i32, dsize: i32) u32 {
+    const at = @divTrunc((2 * out_off + 1) * ssize * 256, 2 * @as(i64, dsize)) - 128;
+    return @intCast(clampI(at, 0, (@as(i64, ssize) - 1) * 256));
+}
+
+// An untinted opaque picture enlarged, such as a video frame over the screen.
+// Nothing to blend, so integer arithmetic replaces the general filter: rows are
+// mixed once in source space, then stretched.
+fn enlarge(dst: [*]u32, width: u32, cmd: Command, x0: i64, y0: i64, x1: i64, y1: i64) void {
+    const src = cmd.pixels.?;
+    const s = cmd.source;
+    const d = cmd.dest;
+    const source_width: usize = @intCast(s.w);
+    const count: usize = @intCast(x1 - x0);
+    var columns: [LINE]u32 = undefined;
+    var line: [LINE + 1]u32 = undefined;
+    for (columns[0..count], 0..) |*column, i| {
+        column.* = position(x0 + @as(i64, @intCast(i)) - d.x, s.w, d.w);
+    }
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        const at = position(y - @as(i64, d.y), s.h, d.h);
+        const top: usize = at >> 8;
+        const bottom = @min(top + 1, @as(usize, @intCast(s.h)) - 1);
+        const base = @as(usize, @intCast(s.y)) * cmd.pitch + @as(usize, @intCast(s.x));
+        const a = src[base + top * cmd.pitch ..][0..source_width];
+        const b = src[base + bottom * cmd.pitch ..][0..source_width];
+        for (line[0..source_width], a, b) |*out, p, q| out.* = lerp(p, q, at & 255);
+        line[source_width] = line[source_width - 1];
+        const begin = @as(usize, @intCast(y)) * width + @as(usize, @intCast(x0));
+        for (dst[begin..][0..count], columns[0..count]) |*out, column| {
+            out.* = lerp(line[column >> 8], line[(column >> 8) + 1], column & 255);
+        }
+    }
+}
+
 // Rust checks image lengths, bounds and lifetimes once when adding draw calls.
 // The ABI object remains immutable until this synchronous batch finishes.
 export fn engine_draw(dst: [*]u32, width: u32, height: u32, commands: [*]const Command, count: usize) void {
@@ -292,6 +339,12 @@ export fn engine_draw(dst: [*]u32, width: u32, height: u32, commands: [*]const C
         const mode_x = if (cmd.pixels != null) pickMode(s.w, d.w) else Mode.nearest;
         const mode_y = if (cmd.pixels != null) pickMode(s.h, d.h) else Mode.nearest;
         var filtered = cmd.pixels != null and (mode_x != .nearest or mode_y != .nearest);
+        if (cmd.flags & (OPAQUE | 3) == OPAQUE and cmd.tint == 0xffffffff and mode_x == .bilinear and
+            mode_y == .bilinear and s.w <= LINE and x1 - x0 <= LINE)
+        {
+            enlarge(dst, width, cmd, x0, y0, x1, y1);
+            continue;
+        }
         // A small single-colour source stretched over a large area is just a fill.
         var solid: ?u32 = null;
         if (filtered) {
@@ -427,6 +480,29 @@ fn blitOne(dst: []u32, w: u32, h: u32, src: []const u32, cmd: Command) void {
     var c = cmd;
     c.pixels = src.ptr;
     engine_draw(dst.ptr, w, h, @as([*]const Command, @ptrCast(&c)), 1);
+}
+
+test "the opaque enlargement matches the general filter" {
+    var src: [12]u32 = undefined;
+    for (&src, 0..) |*p, i| p.* = 0xff000000 | @as(u32, @intCast(i * 0x152b0d));
+    var cmd = Command{
+        .pixels = undefined, .key = 0, .revision = 0, .pitch = 4, .height = 3,
+        .tint = 0xffffffff, .source = .{ .x = 0, .y = 0, .w = 4, .h = 3 },
+        .dest = .{ .x = 0, .y = 0, .w = 7, .h = 5 }, .clip = .{ .x = 0, .y = 0, .w = 16, .h = 16 },
+        .flags = 0, .order = 0,
+    };
+    var general: [35]u32 = @splat(0);
+    blitOne(&general, 7, 5, &src, cmd);
+    var fast: [35]u32 = @splat(0);
+    cmd.flags = OPAQUE;
+    blitOne(&fast, 7, 5, &src, cmd);
+    for (general, fast) |a, b| {
+        for ([_]u5{ 0, 8, 16, 24 }) |shift| {
+            const x: i32 = @intCast((a >> shift) & 255);
+            const y: i32 = @intCast((b >> shift) & 255);
+            try std.testing.expect(@abs(x - y) <= 2);
+        }
+    }
 }
 
 test "integer scaling and 1:1 stay pixel exact" {

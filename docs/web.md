@@ -43,6 +43,8 @@ rustup target add wasm32-unknown-unknown
 - 키보드는 canvas에 포커스가 있을 때만 받는다. 페이지의 다른 입력란에는 영향을 주지 않는다.
 - 브라우저는 클릭이나 키 입력 전까지 소리를 막는다. 버튼을 누를 때 `start()`를 부르면 처음부터 소리가 난다.
 - 한 페이지에서 여러 게임을 함께 실행할 수 있다. `stop()` 뒤에는 같은 canvas에서 다시 시작할 수 있다.
+- 게임이 선언한 wasm import 모듈(예: 자원 스트리밍)은 `imports(memory)` 옵션으로 넘긴다.
+- 게임이 `Video::open`에 넘긴 경로는 URL로 읽는다. 다른 곳에 두었으면 `video: path => url` 옵션으로 바꾼다.
 - 저장 위치는 `localStorage`다. `storage` 옵션에 `getItem`과 `setItem`이 있는 객체를 주면 바꿀 수 있다.
 
 ## 게임 코드에서 주의할 점
@@ -58,5 +60,6 @@ rustup target add wasm32-unknown-unknown
 - `mouse_look`은 Pointer Lock을 쓴다. 브라우저 규칙상 클릭이나 키 입력 뒤에 포인터가 고정되고, Esc를 누르면 고정이 풀리면서 게임에 `Back`이 전달된다.
 - F1~F12, Command·Alt 조합은 브라우저가 처리한다. Ctrl+W는 막을 수 없어 `web` 페이지는 실행 중 창을 닫을 때 확인을 받는다.
 - 오디오는 메인 스레드에서 약 45ms 앞서 믹스하고, 언더런이 생기면 여유를 200ms까지 늘린다. `Playback` 시계가 이 지연을 반영하지만, 버튼을 누른 뒤 효과음이 나기까지는 데스크톱보다 늦다.
+- 영상은 `<video>`가 디코딩하며 소리는 끈다. 파일은 HTML에 넣지 않으므로 HTTP로 제공한다. 탐색하려면 서버가 `Range` 요청을 받아야 하고, 다른 출처라면 CORS를 허용해야 한다. `file://`에서는 영상이 나오지 않을 수 있다.
 - HDR 출력, 프로파일러와 캡처는 지원하지 않는다. 검증에는 `./engine test`를 쓴다.
 - 최소 버전은 `DecompressionStream`과 WebAssembly SIMD를 지원하는 Chrome 91, Firefox 113, Safari 16.4다.

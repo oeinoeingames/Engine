@@ -1,7 +1,9 @@
 //! Silent video on a clock the game owns: song position for a background
 //! animation, elapsed time for a cutscene, `time % duration` for a loop.
-//! Decoding exists on macOS and Switch. Elsewhere [`Video::open`] returns
-//! `None`, so a game keeps the picture it would draw without a video.
+//! Decoding exists on macOS, Switch and the web. Elsewhere [`Video::open`]
+//! returns `None`, so a game keeps the picture it would draw without a video.
+//! On the web the path is a URL and the browser loads it in the background: a
+//! missing or unsupported file opens but never produces a picture.
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
@@ -17,7 +19,25 @@ mod native {
         pub fn engine_video_close(video: *mut c_void);
     }
 }
-#[cfg(not(any(target_os = "none", all(target_os = "macos", feature = "host"))))]
+/// platform/web/host.js decodes with a `<video>` element.
+#[cfg(target_family = "wasm")]
+mod native {
+    use super::Stats;
+    use core::ffi::{c_char, c_void};
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        pub fn engine_video_stats(video: *mut c_void, stats: *mut Stats);
+        pub fn engine_video_open(path: *const c_char, width: u32, height: u32) -> *mut c_void;
+        pub fn engine_video_duration_ns(video: *const c_void) -> u64;
+        pub fn engine_video_frame(video: *mut c_void, time_ns: u64, rgba: *mut u8) -> i32;
+        pub fn engine_video_close(video: *mut c_void);
+    }
+}
+#[cfg(not(any(
+    target_os = "none",
+    target_family = "wasm",
+    all(target_os = "macos", feature = "host")
+)))]
 mod native {
     use core::ffi::{c_char, c_void};
     pub unsafe fn engine_video_open(_: *const c_char, _: u32, _: u32) -> *mut c_void {
@@ -101,7 +121,7 @@ impl Video {
         self.ready
             .then(|| Texture::new(self.width, self.height, bytes))
             .flatten()
-            .map(|texture| texture.keyed(self.key, self.revision))
+            .map(|texture| texture.keyed(self.key, self.revision).opaque_pixels())
     }
     pub fn stats(&self) -> Stats {
         let mut stats = Stats::default();
