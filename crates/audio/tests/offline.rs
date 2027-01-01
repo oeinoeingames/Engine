@@ -1,4 +1,4 @@
-use audio::{Bus, Mixer, Profile, Spatial, MUSIC_CAPACITY};
+use audio::{Bus, Mixer, Profile, Spatial, CLIP_CAPACITY, MUSIC_CAPACITY, VOICE_CAPACITY};
 
 #[test]
 fn schedules_exact_frames_and_reports_playback_time() {
@@ -214,24 +214,108 @@ fn occlusion_attenuates_and_filters_a_sustained_spatial_voice() {
 }
 
 #[test]
-fn full_command_and_voice_queues_report_backpressure_and_recover() {
+fn a_full_command_queue_reports_backpressure_and_extra_voices_replace_old_ones() {
     let mut mixer = Mixer::new(Profile::Rhythm);
-    let clip = mixer.add_clip(vec![0.25; 2]).unwrap();
+    let quiet = mixer.add_clip(vec![0.001; 64]).unwrap();
+    let loud = mixer.add_clip(vec![0.5; 64]).unwrap();
     let (mut control, mut renderer) = mixer.split();
-    for _ in 0..64 {
-        assert!(control.schedule(clip, 1, Bus::Effects, 1.0, 0.0));
+    assert!(control.schedule(loud, 0, Bus::Effects, 1.0, 0.0));
+    for _ in 0..VOICE_CAPACITY {
+        assert!(control.schedule(quiet, 0, Bus::Effects, 1.0, 0.0));
     }
-    assert!(!control.schedule(clip, 1, Bus::Effects, 1.0, 0.0));
-    for _ in 64..256 {
+    for _ in VOICE_CAPACITY + 1..1024 {
         assert!(control.set_volume(1.0));
     }
     assert!(!control.set_volume(1.0));
     let mut out = [0.0; 4];
     renderer.mix(&mut out, 0);
-    assert_eq!(out, [0.0, 0.0, 1.0, 1.0]);
-    assert!(control.schedule(clip, 2, Bus::Effects, 1.0, 0.0));
-    renderer.mix(&mut out, 41_667);
-    assert_eq!(out, [0.25, 0.25, 0.0, 0.0]);
+    // The loud voice was scheduled first, so the last one took its place.
+    let expected = 0.001 * VOICE_CAPACITY as f32;
+    assert!(out.iter().all(|v| (v - expected).abs() < 1e-4), "{out:?}");
+    assert!(control.set_volume(1.0));
+}
+
+#[test]
+fn clips_loaded_while_running_play_at_once_and_are_released_together() {
+    let mut mixer = Mixer::new(Profile::Rhythm);
+    let fixed = mixer.add_clip(vec![0.25; 64]).unwrap();
+    let (mut control, mut renderer) = mixer.split();
+    let mut out = [0.0; 4];
+    renderer.mix(&mut out, 0);
+
+    let empty = control.resident_bytes();
+    let key = control.load_clip(vec![0.5; 64]).unwrap();
+    assert!(control.load_clip(vec![0.5; 3]).is_none());
+    assert!(control.schedule(key, 0, Bus::Effects, 1.0, 0.0));
+    renderer.mix(&mut out, 0);
+    assert_eq!(out, [0.5; 4]);
+
+    assert!(control.set_paused(true));
+    renderer.mix(&mut out, 0);
+    assert_eq!(out, [0.0; 4]);
+    assert!(control.set_paused(false));
+    renderer.mix(&mut out, 0);
+    assert_eq!(out, [0.5; 4], "a paused voice resumes where it was");
+
+    assert!(control.schedule(fixed, 0, Bus::Effects, 1.0, 0.0));
+    assert!(control.unload_clips());
+    assert!(!control.schedule(key, 0, Bus::Effects, 1.0, 0.0));
+    assert!(
+        control.resident_bytes() >= empty + 64 * 4,
+        "held until consumed"
+    );
+    renderer.mix(&mut out, 0);
+    assert_eq!(out, [0.25; 4], "only the static clip is left");
+
+    let next = control.load_clip(vec![0.125; 64]).unwrap();
+    assert_ne!(next, key);
+    assert!(control.reset());
+    assert!(control.schedule(next, 0, Bus::Effects, 1.0, 0.0));
+    renderer.mix(&mut out, 0);
+    assert_eq!(out, [0.125; 4], "reset stops voices and keeps clips");
+}
+
+#[test]
+fn clip_slots_are_reused_only_after_the_renderer_saw_the_release() {
+    let (mut control, mut renderer) = Mixer::new(Profile::Rhythm).split();
+    let mut out = [0.0; 2];
+    for round in 0..3 {
+        for _ in 0..CLIP_CAPACITY {
+            assert!(control.load_clip(vec![0.5; 2]).is_some(), "round {round}");
+        }
+        assert!(control.load_clip(vec![0.5; 2]).is_none());
+        assert!(control.unload_clips());
+        assert!(
+            control.load_clip(vec![0.5; 2]).is_none(),
+            "not yet consumed"
+        );
+        renderer.mix(&mut out, 0);
+    }
+}
+
+#[test]
+fn loading_and_releasing_on_another_thread_stays_in_bounds() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut control, mut renderer) = Mixer::new(Profile::Rhythm).split();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut out = [0.0; 128];
+            while !done.load(Ordering::Relaxed) {
+                renderer.mix(&mut out, 0);
+                assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+            }
+        });
+        for round in 0..2_000 {
+            for _ in 0..8 {
+                if let Some(clip) = control.load_clip(vec![0.001; 2 + round % 7 * 200]) {
+                    control.schedule(clip, 0, Bus::Effects, 1.0, 0.0);
+                }
+            }
+            control.unload_clips();
+        }
+        done.store(true, Ordering::Relaxed);
+    });
 }
 
 #[cfg(feature = "spatial")]

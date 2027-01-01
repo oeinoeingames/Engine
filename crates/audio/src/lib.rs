@@ -5,8 +5,10 @@
 extern crate alloc;
 
 use alloc::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
@@ -14,6 +16,10 @@ pub const SPATIAL_AVAILABLE: bool = cfg!(feature = "spatial");
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const MUSIC_CAPACITY: usize = 8_192;
 pub const EMITTER_CAPACITY: u32 = 16;
+/// Clips that can sound or wait to sound at once.
+pub const VOICE_CAPACITY: usize = 256;
+/// Clips [`AudioControl::load_clip`] can hold, including released ones not yet freed.
+pub const CLIP_CAPACITY: usize = 8_192;
 
 /// Independent spatial sources. Slot zero is also used by set_spatial and
 /// schedule with Bus::Spatial. The caller controls the lifetime of each slot.
@@ -101,20 +107,19 @@ impl Mixer {
                 state,
                 layout,
                 clips: Vec::new(),
+                loaded: UnsafeCell::new(Loaded::default()),
             },
         }
     }
 
     /// Registers fully decoded interleaved stereo PCM for the lifetime of the mixer.
     /// Returns None for empty, incomplete, or over-capacity input.
+    /// Use [`AudioControl::load_clip`] for clips that change while the game runs.
     pub fn add_clip(&mut self, mut pcm: Vec<f32>) -> Option<ClipId> {
-        if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
+        if !prepare(&mut pcm) {
             return None;
         }
         self.shared.clips.try_reserve(1).ok()?;
-        for sample in &mut pcm {
-            *sample = finite(*sample).clamp(-1.0, 1.0);
-        }
 
         let id = unsafe {
             engine_audio_register(self.shared.state.as_ptr(), pcm.as_ptr(), pcm.len() / 2)
@@ -136,22 +141,104 @@ impl Mixer {
 pub struct AudioControl(Arc<Shared>);
 
 impl AudioControl {
-    /// Immutable allocated mixer state and loaded PCM, excluding allocator metadata.
+    /// Allocated mixer state and held PCM, excluding allocator metadata.
     pub fn resident_bytes(&self) -> usize {
+        // SAFETY: only this endpoint touches the loaded clips, and changes need &mut.
+        let loaded = unsafe { &*self.0.loaded.get() };
+        let held = |clips: &Vec<Vec<f32>>| {
+            clips.capacity() * size_of::<Vec<f32>>()
+                + clips
+                    .iter()
+                    .map(|samples| samples.capacity() * size_of::<f32>())
+                    .sum::<usize>()
+        };
         self.0.layout.size()
-            + self.0.clips.capacity() * size_of::<Vec<f32>>()
-            + self
-                .0
-                .clips
-                .iter()
-                .map(|samples| samples.capacity() * size_of::<f32>())
-                .sum::<usize>()
+            + held(&self.0.clips)
+            + held(&loaded.clips)
+            + loaded.retired.iter().map(|r| held(&r.clips)).sum::<usize>()
+    }
+
+    /// Takes interleaved stereo PCM at [`SAMPLE_RATE`] while the mixer runs. The audio
+    /// callback neither allocates nor locks for it. Returns None for empty or incomplete
+    /// input, or when [`CLIP_CAPACITY`] loaded clips are already held.
+    ///
+    /// Play it with [`AudioControl::schedule`]; sample 0 means the next audio block.
+    /// It stays until [`AudioControl::unload_clips`].
+    pub fn load_clip(&mut self, mut pcm: Vec<f32>) -> Option<ClipId> {
+        if !prepare(&mut pcm) {
+            return None;
+        }
+        self.reclaim();
+        let state = self.0.state.as_ptr();
+        let loaded = self.loaded();
+        loaded.clips.try_reserve(1).ok()?;
+        // SAFETY: the PCM stays in place until the renderer has consumed its release.
+        let id = unsafe { engine_audio_load(state, pcm.as_ptr(), pcm.len() / 2) };
+        if id == u32::MAX {
+            return None;
+        }
+        loaded.clips.push(pcm);
+        Some(ClipId(id))
+    }
+
+    /// Releases every clip from [`AudioControl::load_clip`]. Their voices stop at the next
+    /// audio block and their ids are refused from now on. Clips from [`Mixer::add_clip`]
+    /// are unaffected. The memory is returned by a later call on this endpoint, once the
+    /// renderer has seen the release. False means the command queue is full.
+    pub fn unload_clips(&mut self) -> bool {
+        self.reclaim();
+        if self.loaded().retired.try_reserve(1).is_err()
+            || !self.send(Command::new(CommandKind::Unload))
+        {
+            return false;
+        }
+        let state = self.0.state.as_ptr();
+        // SAFETY: plain counters of the shared state.
+        let (command, loads) = unsafe {
+            (
+                engine_audio_command_write(state),
+                engine_audio_loaded(state),
+            )
+        };
+        let loaded = self.loaded();
+        let clips = core::mem::take(&mut loaded.clips);
+        loaded.retired.push_back(Retired {
+            command,
+            loads,
+            clips,
+        });
+        true
+    }
+
+    fn loaded(&mut self) -> &mut Loaded {
+        // SAFETY: this is the only endpoint that reaches the cell, borrowed mutably.
+        unsafe { &mut *self.0.loaded.get() }
+    }
+
+    // Frees released clips that the renderer can no longer be reading.
+    fn reclaim(&mut self) {
+        let state = self.0.state.as_ptr();
+        let loaded = self.loaded();
+        while let Some(retired) = loaded.retired.front() {
+            // SAFETY: plain counters of the shared state.
+            if (unsafe { engine_audio_command_read(state) }.wrapping_sub(retired.command) as i32)
+                < 0
+            {
+                break;
+            }
+            unsafe { engine_audio_release(state, retired.loads) };
+            loaded.retired.pop_front();
+        }
     }
 
     /// Schedules the first clip sample on the given song sample.
     ///
-    /// Commands that arrive after their target sample play as soon as possible.
-    /// False means the clip, bus, or available command/voice slots rejected the request.
+    /// Commands that arrive after their target sample play as soon as possible, so
+    /// sample 0 starts on the first frame of the next audio block.
+    /// Up to [`VOICE_CAPACITY`] clips sound or wait at once. One more cuts off the one
+    /// scheduled longest ago, taking a waiting one only if none is sounding.
+    /// While paused nothing sounds: voices hold their place and new ones start on resume.
+    /// False means the clip, bus, or a full command queue rejected the request.
     pub fn schedule(&mut self, clip: ClipId, sample: u64, bus: Bus, gain: f32, pan: f32) -> bool {
         self.send(Command {
             clip: clip.0,
@@ -172,6 +259,7 @@ impl AudioControl {
         if !pcm.len().is_multiple_of(2) {
             return 0;
         }
+        self.reclaim();
         unsafe { engine_audio_write_music(self.0.state.as_ptr(), pcm.as_ptr(), pcm.len() / 2) }
     }
 
@@ -236,7 +324,8 @@ impl AudioControl {
         })
     }
 
-    /// Resets the song clock and clears pending/current clips and the music stream.
+    /// Resets the song clock and stops every pending and sounding clip and the music
+    /// stream. Loaded clips stay loaded, and later calls play them as usual.
     ///
     /// The new stream can accept writes immediately, subject to space in the ring.
     pub fn reset(&mut self) -> bool {
@@ -271,6 +360,7 @@ impl AudioControl {
     }
 
     fn send(&mut self, command: Command) -> bool {
+        self.reclaim();
         unsafe { engine_audio_command(self.0.state.as_ptr(), &command) != 0 }
     }
 }
@@ -296,6 +386,16 @@ impl AudioRenderer {
     }
 }
 
+fn prepare(pcm: &mut [f32]) -> bool {
+    if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
+        return false;
+    }
+    for sample in pcm {
+        *sample = finite(*sample).clamp(-1.0, 1.0);
+    }
+    true
+}
+
 fn finite(value: f32) -> f32 {
     if value.is_finite() {
         value
@@ -316,10 +416,27 @@ struct Shared {
     state: NonNull<c_void>,
     layout: Layout,
     clips: Vec<Vec<f32>>,
+    /// Reached only through `AudioControl`. It lives here so that dropping that
+    /// endpoint does not free PCM the renderer still reads.
+    loaded: UnsafeCell<Loaded>,
+}
+
+#[derive(Default)]
+struct Loaded {
+    clips: Vec<Vec<f32>>,
+    retired: VecDeque<Retired>,
+}
+
+struct Retired {
+    /// The renderer is done with these once it has read this many commands.
+    command: u32,
+    /// Loads up to here give their slots back.
+    loads: u32,
+    clips: Vec<Vec<f32>>,
 }
 
 // The unique endpoints restrict each Zig writer to the corresponding SPSC role.
-// Shared reads in Zig are atomic. Clip data is immutable after the mixer is split.
+// Shared reads in Zig are atomic. Clip data is immutable while the renderer can read it.
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
@@ -352,6 +469,7 @@ enum CommandKind {
     SetMuted = 5,
     SetPaused = 6,
     Reset = 7,
+    Unload = 9,
 }
 
 impl Command {
@@ -383,6 +501,11 @@ struct PlaybackRaw {
 extern "C" {
     fn engine_audio_size() -> usize;
     fn engine_audio_alignment() -> usize;
+    fn engine_audio_load(state: *mut c_void, pcm: *const f32, frames: usize) -> u32;
+    fn engine_audio_loaded(state: *const c_void) -> u32;
+    fn engine_audio_release(state: *mut c_void, loads: u32);
+    fn engine_audio_command_read(state: *const c_void) -> u32;
+    fn engine_audio_command_write(state: *const c_void) -> u32;
     fn engine_audio_init(state: *mut c_void, profile: u32);
     fn engine_audio_register(state: *mut c_void, pcm: *const f32, frames: usize) -> u32;
     fn engine_audio_command(state: *mut c_void, command: *const Command) -> u32;
@@ -412,8 +535,15 @@ mod web {
         );
         fn engine_audio_link_status(state: *const c_void, out: *mut u8);
         fn engine_audio_link_accept(state: *mut c_void, status: *const u8);
-        fn engine_audio_link_clip(state: *const c_void, id: u32, out: *mut usize) -> u32;
-        fn engine_audio_link_set_clip(state: *mut c_void, id: u32, pcm: *const f32);
+        fn engine_audio_link_clips(state: *const c_void, out: *mut u32);
+        fn engine_audio_link_clip(state: *const c_void, slot: u32, out: *mut usize);
+        fn engine_audio_link_set_clip(
+            state: *mut c_void,
+            slot: u32,
+            pcm: *const f32,
+            frames: usize,
+        );
+        fn engine_audio_link_unloaded(state: *const c_void) -> u32;
     }
 
     // `EngineApp::audio` points at the `AudioRenderer`, which the host only sees as
@@ -478,15 +608,24 @@ mod web {
         unsafe { engine_audio_link_accept(state, status) }
     }
     #[no_mangle]
-    unsafe extern "C" fn engine_web_audio_clip(
-        state: *const c_void,
-        id: u32,
-        out: *mut usize,
-    ) -> u32 {
-        unsafe { engine_audio_link_clip(state, id, out) }
+    unsafe extern "C" fn engine_web_audio_clips(state: *const c_void, out: *mut u32) {
+        unsafe { engine_audio_link_clips(state, out) }
     }
     #[no_mangle]
-    unsafe extern "C" fn engine_web_audio_set_clip(state: *mut c_void, id: u32, pcm: *const f32) {
-        unsafe { engine_audio_link_set_clip(state, id, pcm) }
+    unsafe extern "C" fn engine_web_audio_clip(state: *const c_void, slot: u32, out: *mut usize) {
+        unsafe { engine_audio_link_clip(state, slot, out) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_set_clip(
+        state: *mut c_void,
+        slot: u32,
+        pcm: *const f32,
+        frames: usize,
+    ) {
+        unsafe { engine_audio_link_set_clip(state, slot, pcm, frames) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_unloaded(state: *const c_void) -> u32 {
+        unsafe { engine_audio_link_unloaded(state) }
     }
 }

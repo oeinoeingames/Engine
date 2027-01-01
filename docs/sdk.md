@@ -248,7 +248,32 @@ impl Menu {
 | Spatial | `Listener::trace`로 거리, 방향, 장애물 계산. `set_emitter`로 개별 음원 상태를 보내고 `schedule_at`으로 예약. 가림 변화는 믹서가 부드럽게 보간 |
 | Rhythm | 출력 시계와 예약 재생에 집중. 게임 스레드에서 BGM 링을 미리 채우고 공간 효과를 우회 |
 
-음악 링은 8,192프레임이다. 32개 클립, 64개 동시 음성, 명령 256개, 공간 음원 슬롯 16개를 사용한다. 쓰기 및 예약 결과를 검사한다. 한 번에 들어가지 않은 음악은 소비가 진행된 뒤 이어서 보낸다. `playback()`은 출력 예정 시각을 샘플 번호와 연결한다. 지금 들리는 샘플은 `audio.playback()`의 `sample_at(time.time_ns)`로 구한다. `Playback::sample`은 선행 버퍼와 출력 지연만큼 앞선다. 일시정지와 장치 교체 시 폐기한 큐의 끝을 재생 위치로 오인하지 않도록 [세션](../crates/game/src/session.rs)과 [음악 공급부](../crates/game/src/music.rs)가 기준점을 재설정한다.
+음악 링은 8,192프레임이다. `split` 전에 등록하는 클립 32개, 실행 중에 올리는 클립 8,192개, 동시 음성 256개, 명령 1,024개, 공간 음원 슬롯 16개를 사용한다. 쓰기 및 예약 결과를 검사한다. 한 번에 들어가지 않은 음악은 소비가 진행된 뒤 이어서 보낸다. `playback()`은 출력 예정 시각을 샘플 번호와 연결한다. 지금 들리는 샘플은 `audio.playback()`의 `sample_at(time.time_ns)`로 구한다. `Playback::sample`은 선행 버퍼와 출력 지연만큼 앞선다. 일시정지와 장치 교체 시 폐기한 큐의 끝을 재생 위치로 오인하지 않도록 [세션](../crates/game/src/session.rs)과 [음악 공급부](../crates/game/src/music.rs)가 기준점을 재설정한다.
+
+### 실행 중에 클립 올리기
+
+곡마다 바뀌는 키음처럼 미리 알 수 없는 소리는 `split` 뒤에 `AudioControl`로 올린다. 오디오 콜백은 할당하거나 잠그지 않는다.
+
+```rust
+use engine::audio::{AudioControl, Bus, ClipId};
+
+// 로딩 중에 올린다. pcm은 48 kHz 스테레오 f32다.
+fn load(audio: &mut AudioControl, keys: Vec<Vec<f32>>) -> Vec<Option<ClipId>> {
+    audio.unload_clips(); // 이전 곡에서 load_clip으로 올린 것 전부
+    keys.into_iter().map(|pcm| audio.load_clip(pcm)).collect()
+}
+
+fn press(audio: &mut AudioControl, key: ClipId) {
+    audio.schedule(key, 0, Bus::Effects, 1.0, 0.0); // 다음 오디오 블록의 첫 프레임부터
+}
+```
+
+- **바로 재생:** 지난 샘플을 주면 가능한 한 빨리 시작하므로 `sample`에 0을 준다. 정해진 박자에 낼 소리는 그 곡 샘플을 준다.
+- **동시 음성:** 울리는 것과 예약해 둔 것을 합쳐 256개다. 넘치면 가장 먼저 예약한, 울리고 있는 음성을 끊는다. 곡 전체를 한꺼번에 예약하지 말고 곧 낼 것만 예약한다.
+- **해제:** `unload_clips`는 올린 클립의 음성을 다음 블록에서 멈추고 그 ID를 거부한다. `add_clip`으로 등록한 클립은 남는다. 메모리는 믹서가 해제를 확인한 뒤의 호출에서 반환한다. 해제 직후에 새로 올릴 수 있지만, 확인 전까지는 이전 클립도 8,192개 한도에 포함된다.
+- **일시정지:** 음성과 음악이 그 자리에 멈췄다가 이어진다. 그동안 예약한 소리는 재개할 때 시작하므로, 일시정지 화면의 효과음은 `set_paused` 중에 들리지 않는다.
+- **`reset`:** 울리는 음성과 예약, 음악을 모두 버린다. 올린 클립은 남는다.
+- **웹:** 올린 클립은 AudioWorklet 메모리에도 복사되어 두 벌이 된다. 한 프레임에 많이 올리면 그때 오디오 스레드가 복사하느라 끊길 수 있으므로 로딩 중에 올린다.
 
 `--only-2d` 리듬 패키지 또는 Rust 템플릿에서 `spatial` 기능을 끈 빌드는 Zig의 공간 DSP를 제외한다. Rust 프로젝트는 Cargo 기능 `stage`, `spatial`, `rhythm`과 `package.metadata.relay.only_2d`를 확인한다. 3D를 켜면 Switch 셰이더도 포함하도록 `only_2d = false`를 둔다.
 

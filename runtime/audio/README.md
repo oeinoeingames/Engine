@@ -19,8 +19,9 @@ stream produce silence at their original positions. The audio clock continues
 and late source frames are skipped. During pause, audio is silent and the song
 sample stays fixed.
 
-The command queue holds 256 commands. The mixer reserves up to 64 simultaneous
-or scheduled voices, supports up to 32 registered clips, and can buffer 8,192
+The command queue holds 1,024 commands. Up to 256 voices sound or wait at once,
+and one more replaces the oldest. There are 32 clips registered before the split
+and 8,192 loaded later, released together. The stream buffers 8,192
 music frames. The control endpoint reports backpressure when a queue is full.
 Commands present at callback entry can schedule clips on individual samples
 within the block. Late clip commands start at the first available sample.

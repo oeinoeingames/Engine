@@ -13,9 +13,16 @@ inline fn store64(ptr: *u64, value: u64, comptime order: std.builtin.AtomicOrder
 }
 
 const music_capacity: u32 = 8192;
-const command_capacity: u32 = 256;
-const voice_capacity: u32 = 64;
-const clip_capacity: u32 = 32;
+const command_capacity: u32 = 1024;
+const voice_capacity: u32 = 256;
+// Clips registered before the split stay. Clips loaded later take the slots after
+// them in turn, and are all released together.
+const static_clips: u32 = 32;
+const dynamic_clips: u32 = 8192;
+// A clip id is its slot and the number of releases before it was loaded.
+const slot_bits = 14;
+const slot_mask: u32 = (1 << slot_bits) - 1;
+const epoch_mask: u32 = std.math.maxInt(u32) >> slot_bits;
 const emitter_capacity: u32 = if (with_spatial) 16 else 0;
 
 const Bus = enum(u32) { music, effects, spatial };
@@ -29,6 +36,7 @@ const CommandKind = enum(u32) {
     set_paused,
     reset,
     start_music,
+    unload,
 };
 
 const Command = extern struct {
@@ -57,6 +65,7 @@ const StreamFrame = struct {
 const Clip = struct {
     pcm: [*]const f32,
     frames: usize,
+    epoch: u32,
 };
 
 const Voice = struct {
@@ -69,6 +78,8 @@ const Voice = struct {
     pan: f32,
     low_pass: Stereo,
     emitter: u32,
+    // Admission order, to find the oldest.
+    order: u32,
 };
 
 const BusMix = struct { gain: f32 = 1, pan: f32 = 0 };
@@ -97,7 +108,7 @@ const Playback = extern struct {
 
 const State = struct {
     profile: u32,
-    clips: [clip_capacity]Clip,
+    clips: [static_clips + dynamic_clips]Clip,
     clip_count: u32,
 
     commands: [command_capacity]Command,
@@ -108,16 +119,20 @@ const State = struct {
     stream_read: u32 align(64),
     stream_write: u32 align(64),
 
-    // Written only by the producer.
-    voices_admitted: u32,
+    // Written only by the producer. Dynamic loads, how many of those are free
+    // again, and how many releases were queued.
+    loaded: u32,
+    freed: u32,
+    unloads: u32,
     producer_sample: u64,
     producer_generation: u32,
     producer_music_started: bool,
     producer_music_finished: bool,
 
     // Written only by the renderer.
-    voices_released: u32 align(64),
-    voices: [voice_capacity]Voice,
+    voices: [voice_capacity]Voice align(64),
+    voice_order: u32,
+    unloaded: u32,
     buses: [3]BusMix,
     target_spatial: [emitter_capacity]SpatialMix,
     spatial: [emitter_capacity]SpatialMix,
@@ -157,10 +172,37 @@ export fn engine_audio_init(state: *State, profile: u32) void {
 
 export fn engine_audio_register(state: *State, pcm: [*]const f32, frames: usize) u32 {
     const id = state.clip_count;
-    if (id >= clip_capacity) return std.math.maxInt(u32);
-    state.clips[id] = .{ .pcm = pcm, .frames = frames };
+    if (id >= static_clips) return std.math.maxInt(u32);
+    state.clips[id] = .{ .pcm = pcm, .frames = frames, .epoch = 0 };
     state.clip_count += 1;
     return id;
+}
+
+// The slot is free: the renderer has consumed the release of its last clip. The
+// command that first names this one publishes the write below.
+export fn engine_audio_load(state: *State, pcm: [*]const f32, frames: usize) u32 {
+    if (frames == 0 or state.loaded -% state.freed >= dynamic_clips) return std.math.maxInt(u32);
+    const slot = static_clips + state.loaded % dynamic_clips;
+    state.clips[slot] = .{ .pcm = pcm, .frames = frames, .epoch = state.unloads };
+    state.loaded +%= 1;
+    return slot | (state.unloads & epoch_mask) << slot_bits;
+}
+
+export fn engine_audio_loaded(state: *const State) u32 {
+    return state.loaded;
+}
+
+// The caller saw command_read pass the release and no longer needs the memory.
+export fn engine_audio_release(state: *State, loaded: u32) void {
+    state.freed = loaded;
+}
+
+export fn engine_audio_command_read(state: *const State) u32 {
+    return @atomicLoad(u32, &state.command_read, .acquire);
+}
+
+export fn engine_audio_command_write(state: *const State) u32 {
+    return @atomicLoad(u32, &state.command_write, .monotonic);
 }
 
 fn commandSlot(state: *const State) ?u32 {
@@ -180,11 +222,16 @@ export fn engine_audio_command(state: *State, input: *const Command) u32 {
     const slot = commandSlot(state) orelse return 0;
     switch (command.kind) {
         .schedule => {
-            if (command.clip >= state.clip_count) return 0;
+            const slot_id = command.clip & slot_mask;
+            const epoch = command.clip >> slot_bits;
+            if (slot_id < static_clips) {
+                if (slot_id >= state.clip_count or epoch != 0) return 0;
+            } else {
+                if (slot_id >= state.clips.len or epoch != state.unloads & epoch_mask) return 0;
+                if (state.clips[slot_id].frames == 0 or state.clips[slot_id].epoch != state.unloads) return 0;
+            }
+            command.clip = slot_id;
             if (command.bus == .spatial and (!with_spatial or state.profile != 1 or command.value >= emitter_capacity)) return 0;
-            const released = @atomicLoad(u32, &state.voices_released, .acquire);
-            if (state.voices_admitted -% released >= voice_capacity) return 0;
-            state.voices_admitted +%= 1;
         },
         .finish_music => {
             command.sample = state.producer_sample;
@@ -200,6 +247,7 @@ export fn engine_audio_command(state: *State, input: *const Command) u32 {
             state.producer_music_started = false;
             state.producer_music_finished = false;
         },
+        .unload => state.unloads +%= 1,
         else => {},
     }
     enqueue(state, slot, command);
@@ -239,29 +287,51 @@ export fn engine_audio_write_music(state: *State, pcm: [*]const f32, frames: usi
     return count;
 }
 
-fn consumeCommands(state: *State, music_read: *u32, voices_released: *u32) void {
+// A free voice, or else the one admitted longest ago. Voices still waiting for
+// their sample are taken only when none is sounding.
+fn voiceSlot(state: *State) *Voice {
+    var oldest: *Voice = &state.voices[0];
+    var oldest_started = false;
+    var oldest_age: u32 = 0;
+    for (&state.voices) |*voice| {
+        if (!voice.active) return voice;
+        const started = voice.start <= state.sample;
+        const age = state.voice_order -% voice.order;
+        if ((started and !oldest_started) or (started == oldest_started and age > oldest_age)) {
+            oldest = voice;
+            oldest_started = started;
+            oldest_age = age;
+        }
+    }
+    return oldest;
+}
+
+fn consumeCommands(state: *State, music_read: *u32) void {
     var read = @atomicLoad(u32, &state.command_read, .monotonic);
     const write = @atomicLoad(u32, &state.command_write, .acquire);
     while (read != write) : (read +%= 1) {
         const command = state.commands[read % command_capacity];
         switch (command.kind) {
             .schedule => {
-                // The producer reserves each voice before it publishes the command.
+                state.voice_order +%= 1;
+                voiceSlot(state).* = .{
+                    .active = true,
+                    .bus = command.bus,
+                    .clip = command.clip,
+                    .start = command.sample,
+                    .frame = 0,
+                    .gain = command.gain,
+                    .pan = command.pan,
+                    .low_pass = .{},
+                    .emitter = command.value,
+                    .order = state.voice_order,
+                };
+            },
+            .unload => {
                 for (&state.voices) |*voice| {
-                    if (voice.active) continue;
-                    voice.* = .{
-                        .active = true,
-                        .bus = command.bus,
-                        .clip = command.clip,
-                        .start = command.sample,
-                        .frame = 0,
-                        .gain = command.gain,
-                        .pan = command.pan,
-                        .low_pass = .{},
-                        .emitter = command.value,
-                    };
-                    break;
-                } else unreachable;
+                    if (voice.clip >= static_clips) voice.active = false;
+                }
+                state.unloaded +%= 1;
             },
             .start_music => state.music_expected = true,
             .finish_music => state.music_end = command.sample,
@@ -281,12 +351,7 @@ fn consumeCommands(state: *State, music_read: *u32, voices_released: *u32) void 
             .set_muted => state.muted = command.value != 0,
             .set_paused => state.paused = command.value != 0,
             .reset => {
-                for (&state.voices) |*voice| {
-                    if (voice.active) {
-                        voice.active = false;
-                        voices_released.* +%= 1;
-                    }
-                }
+                for (&state.voices) |*voice| voice.active = false;
                 music_read.* = @intCast(command.sample);
                 state.music_expected = false;
                 state.music_end = std.math.maxInt(u64);
@@ -341,8 +406,7 @@ export fn engine_audio_underruns(state: *const State) u64 {
 const LinkStatus = extern struct {
     command_read: u32,
     stream_read: u32,
-    voices_released: u32,
-    unused: u32 = 0,
+    unused: [2]u32 = .{ 0, 0 },
     underruns: u64,
     playback: Playback,
 };
@@ -393,7 +457,6 @@ export fn engine_audio_link_status(state: *const State, out: *LinkStatus) void {
     out.* = .{
         .command_read = state.command_read,
         .stream_read = state.stream_read,
-        .voices_released = state.voices_released,
         .underruns = state.underruns,
         .playback = state.playback,
     };
@@ -402,7 +465,6 @@ export fn engine_audio_link_status(state: *const State, out: *LinkStatus) void {
 export fn engine_audio_link_accept(state: *State, status: *const LinkStatus) void {
     state.command_read = status.command_read;
     state.stream_read = status.stream_read;
-    state.voices_released = status.voices_released;
     state.underruns = status.underruns;
     state.paused = status.playback.paused != 0;
     state.generation = status.playback.generation;
@@ -410,15 +472,24 @@ export fn engine_audio_link_accept(state: *State, status: *const LinkStatus) voi
     publish(state, status.playback.playback_ns, status.playback.next_sample);
 }
 
-export fn engine_audio_link_clip(state: *const State, id: u32, out: *[2]usize) u32 {
-    if (id >= state.clip_count) return 0;
-    out.* = .{ @intFromPtr(state.clips[id].pcm), state.clips[id].frames };
-    return 1;
+// Static clip count, then the range of dynamic loads whose memory is still held.
+export fn engine_audio_link_clips(state: *const State, out: *[3]u32) void {
+    out.* = .{ state.clip_count, state.freed, state.loaded };
+}
+
+export fn engine_audio_link_clip(state: *const State, slot: u32, out: *[3]usize) void {
+    const clip = state.clips[slot];
+    out.* = .{ @intFromPtr(clip.pcm), clip.frames, clip.epoch };
 }
 
 // Points a copied State at this memory's own copy of a clip.
-export fn engine_audio_link_set_clip(state: *State, id: u32, pcm: [*]const f32) void {
-    if (id < state.clip_count) state.clips[id].pcm = pcm;
+export fn engine_audio_link_set_clip(state: *State, slot: u32, pcm: [*]const f32, frames: usize) void {
+    state.clips[slot] = .{ .pcm = pcm, .frames = frames, .epoch = 0 };
+}
+
+// Releases the renderer has applied. Memory of clips loaded before them is free.
+export fn engine_audio_link_unloaded(state: *const State) u32 {
+    return state.unloaded;
 }
 
 fn addPanned(total: *Stereo, pcm: Stereo, gain: f32, pan: f32) void {
@@ -456,7 +527,6 @@ fn render(
     pcm: [*]f32,
     frames: usize,
     music_read: *u32,
-    voices_released: *u32,
 ) void {
     const music_write = @atomicLoad(u32, &state.stream_write, .acquire);
     const music_bus = state.buses[@backingInt(Bus.music)];
@@ -513,10 +583,7 @@ fn render(
             addPanned(&total, source, gain, std.math.clamp(pan, -1, 1));
 
             voice.frame += 1;
-            if (voice.frame == clip.frames) {
-                voice.active = false;
-                voices_released.* +%= 1;
-            }
+            if (voice.frame == clip.frames) voice.active = false;
         }
         pcm[2 * frame] = std.math.clamp(total.left * volume, -1, 1);
         pcm[2 * frame + 1] = std.math.clamp(total.right * volume, -1, 1);
@@ -529,22 +596,20 @@ fn render(
 
 export fn engine_audio_mix(state: *State, pcm: [*]f32, frames: usize, playback_ns: u64) void {
     var music_read = @atomicLoad(u32, &state.stream_read, .monotonic);
-    var voices_released = @atomicLoad(u32, &state.voices_released, .monotonic);
-    consumeCommands(state, &music_read, &voices_released);
+    consumeCommands(state, &music_read);
     const next_sample = if (state.paused) state.sample else state.sample +| frames;
     publish(state, playback_ns, next_sample);
 
     if (state.paused) {
         @memset(pcm[0 .. 2 * frames], 0);
     } else if (with_spatial and state.profile == 1) {
-        render(true, state, pcm, frames, &music_read, &voices_released);
+        render(true, state, pcm, frames, &music_read);
     } else {
-        render(false, state, pcm, frames, &music_read, &voices_released);
+        render(false, state, pcm, frames, &music_read);
     }
 
     state.sample = next_sample;
     @atomicStore(u32, &state.stream_read, music_read, .release);
-    @atomicStore(u32, &state.voices_released, voices_released, .release);
 }
 
 test "samples from a queued reset survive the current callback" {
@@ -554,8 +619,7 @@ test "samples from a queued reset survive the current callback" {
     try std.testing.expectEqual(2, engine_audio_write_music(&state, &.{ 0.5, 0.5, 0.5, 0.5 }, 2));
 
     var music_read: u32 = 0;
-    var voices_released: u32 = 0;
-    consumeCommands(&state, &music_read, &voices_released);
+    consumeCommands(&state, &music_read);
     try std.testing.expectEqual(1, engine_audio_command(&state, &.{ .kind = .reset }));
     try std.testing.expectEqual(1, engine_audio_write_music(&state, &.{ 0.25, 0.25 }, 1));
 
@@ -598,7 +662,7 @@ test "a linked copy mixes what the producer queued and reports back" {
 
     var renderer: State = undefined;
     @memcpy(std.mem.asBytes(&renderer), std.mem.asBytes(&producer));
-    engine_audio_link_set_clip(&renderer, 0, &clip);
+    engine_audio_link_set_clip(&renderer, 0, &clip, 2);
     var sent: [2]u32 = undefined;
     engine_audio_link_cursors(&producer, &sent);
 
@@ -623,5 +687,31 @@ test "a linked copy mixes what the producer queued and reports back" {
     try std.testing.expectEqual(2, playback.next_sample);
     try std.testing.expectEqual(producer.command_write, producer.command_read);
     try std.testing.expectEqual(2, producer.stream_read);
-    try std.testing.expectEqual(1, producer.voices_released);
+}
+
+test "the oldest sounding voice makes room, and a release stops only loaded clips" {
+    var state: State = undefined;
+    @memset(std.mem.asBytes(&state), 0);
+    engine_audio_init(&state, 2);
+    const long: [64]f32 = @splat(0.001);
+    const fixed = engine_audio_register(&state, &long, 32);
+    const loaded = engine_audio_load(&state, &long, 32);
+    var output: [2]f32 = undefined;
+
+    for (0..voice_capacity + 1) |i| {
+        const clip = if (i == 0) fixed else loaded;
+        try std.testing.expectEqual(1, engine_audio_command(&state, &.{ .kind = .schedule, .clip = clip, .bus = .effects, .gain = 1 }));
+    }
+    engine_audio_mix(&state, &output, 1, 0);
+    // The first, static voice was the oldest and made room for the last.
+    for (state.voices) |voice| try std.testing.expect(voice.active and voice.clip >= static_clips);
+
+    try std.testing.expectEqual(1, engine_audio_command(&state, &.{ .kind = .schedule, .clip = fixed, .bus = .effects, .gain = 1 }));
+    try std.testing.expectEqual(1, engine_audio_command(&state, &.{ .kind = .unload }));
+    try std.testing.expectEqual(0, engine_audio_command(&state, &.{ .kind = .schedule, .clip = loaded, .bus = .effects, .gain = 1 }));
+    engine_audio_mix(&state, &output, 1, 0);
+    var sounding: u32 = 0;
+    for (state.voices) |voice| sounding += @intFromBool(voice.active);
+    try std.testing.expectEqual(1, sounding);
+    try std.testing.expectEqual(1, state.unloaded);
 }

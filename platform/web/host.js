@@ -6,7 +6,7 @@ const MAX_BLOCK = 1024;
 const LEAD = 0.025, MAX_LEAD = 0.2;
 // Mixer records copied to the worklet, as sized in runtime/audio/mixer.zig.
 const COMMAND_BYTES = 40, MUSIC_BYTES = 24, STATUS_BYTES = 56;
-const COMMANDS = 256, MUSIC = 8192, CLIPS = 32;
+const COMMANDS = 1024, MUSIC = 8192, STATIC_CLIPS = 32, DYNAMIC_CLIPS = 8192;
 const A = {
     LANE_0: 0, CONFIRM: 4, BACK: 5, PAUSE: 6, TOGGLE_STAGE: 7, QUIT: 8, SUSPEND: 9, RESUME: 10,
     TOGGLE_WALL: 11, DIGIT_0: 12, CONTROL: 22, UP: 23, LEFT: 24, DOWN: 25, RIGHT: 26,
@@ -192,6 +192,9 @@ function relayMixer() {
         constructor() {
             super();
             this.state = 0;
+            // Memory for loaded clips: blocks in use per release epoch, and spare ones.
+            this.epochs = new Map();
+            this.spare = [];
             this.port.onmessage = ({data}) => {
                 try {
                     this.receive(data);
@@ -217,21 +220,55 @@ function relayMixer() {
             this.memory = this.exports.memory;
             this.port.postMessage({type: 'loaded'});
         }
+        setClip({slot, epoch, pcm}) {
+            let at;
+            if (epoch < 0) {
+                at = this.copy(pcm);
+            } else {
+                let blocks = this.epochs.get(epoch);
+                if (!blocks) this.epochs.set(epoch, blocks = []);
+                let block = blocks[blocks.length - 1];
+                if (!block || block.size - block.used < pcm.byteLength) {
+                    const found = this.spare.findIndex(b => b.size >= pcm.byteLength);
+                    if (found >= 0) {
+                        block = this.spare.splice(found, 1)[0];
+                    } else {
+                        const size = Math.max(4 << 20, Math.ceil(pcm.byteLength / 65536) * 65536);
+                        block = {at: this.alloc(size), size};
+                    }
+                    block.used = 0;
+                    blocks.push(block);
+                }
+                at = block.at + block.used;
+                block.used += pcm.byteLength;
+                new Uint8Array(this.memory.buffer, at).set(new Uint8Array(pcm.buffer));
+            }
+            this.exports.engine_web_audio_set_clip(this.state, slot, at, pcm.length / 2);
+        }
+        // Once the mixer has applied a release, no voice reads what was loaded before it.
+        collect() {
+            const released = this.exports.engine_web_audio_unloaded(this.state);
+            for (const [epoch, blocks] of this.epochs)
+                if (epoch < released) {
+                    this.spare.push(...blocks);
+                    this.epochs.delete(epoch);
+                }
+        }
         receive(message) {
             if (message.type === 'load') {
                 this.load(message.code).catch(error => this.port.postMessage({type: 'failed', reason: String(error)}));
             } else if (message.type === 'start') {
-                const state = this.copy(message.state);
-                message.clips.forEach((pcm, id) => this.exports.engine_web_audio_set_clip(state, id, this.copy(pcm)));
+                const state = this.state = this.copy(message.state);
+                message.clips.forEach(clip => this.setClip(clip));
                 // Commands, music, status and one render quantum of PCM.
                 this.commandsAt = this.alloc(message.room);
                 this.musicAt = this.commandsAt + message.commandRoom;
                 this.statusAt = this.alloc(65536);
                 this.pcmAt = this.statusAt + 64;
                 this.start = message.frame;
-                this.state = state;
             } else if (message.type === 'feed') {
                 const {commands, music} = message;
+                message.clips.forEach(clip => this.setClip(clip));
                 new Uint8Array(this.memory.buffer).set(commands, this.commandsAt);
                 new Uint8Array(this.memory.buffer).set(music, this.musicAt);
                 this.exports.engine_web_audio_push(this.state, this.commandsAt, commands.length / message.commandBytes,
@@ -245,6 +282,7 @@ function relayMixer() {
         }
         mix(frames, ns) {
             this.exports.engine_web_audio_mix(this.state, this.pcmAt, frames, BigInt(Math.round(ns)));
+            this.collect();
         }
         report(frames, wall) {
             this.exports.engine_web_audio_status(this.state, this.statusAt);
@@ -332,23 +370,37 @@ class Output {
         this.statusAt = host.memory.grow(Math.ceil((this.room + 64) / 65536)) * 65536;
         this.commandsAt = this.statusAt + 64;
         this.musicAt = this.commandsAt + this.commandRoom;
+        wasm.engine_web_audio_clips(state, this.statusAt);
+        const [fixed, freed, loaded] = new Uint32Array(host.memory.buffer, this.statusAt, 3);
         const clips = [];
-        for (let id = 0; id < CLIPS && wasm.engine_web_audio_clip(state, id, this.statusAt); ++id) {
-            const [at, frames] = new Uint32Array(host.memory.buffer, this.statusAt, 2);
-            clips.push(new Float32Array(host.memory.buffer, at, frames * 2).slice());
-        }
+        for (let slot = 0; slot < fixed; ++slot) clips.push({...this.clip(state, slot), epoch: -1});
+        this.sentClips = freed;
+        clips.push(...this.newClips(state, loaded));
         wasm.engine_web_audio_cursors(state, this.statusAt);
         this.sent = [...new Uint32Array(host.memory.buffer, this.statusAt, 2)];
         const copy = host.view(state, wasm.engine_web_audio_size()).slice();
         node.port.postMessage({
             type: 'start', state: copy, clips, room: this.room, commandRoom: this.commandRoom,
             frame: this.live ? this.next : 0,
-        }, [copy.buffer, ...clips.map(pcm => pcm.buffer)]);
+        }, [copy.buffer, ...clips.map(clip => clip.pcm.buffer)]);
         this.state = state;
         this.node = node;
         this.pending = null;
         this.wall = performance.now();
         host.stats.audioWorklet = true;
+    }
+    clip(state, slot) {
+        const {host} = this;
+        host.exports.engine_web_audio_clip(state, slot, this.statusAt);
+        const [at, frames, epoch] = new Uint32Array(host.memory.buffer, this.statusAt, 3);
+        return {slot, epoch, pcm: new Float32Array(host.memory.buffer, at, frames * 2).slice()};
+    }
+    // Copies of the clips loaded since the last call.
+    newClips(state, loaded) {
+        const clips = [];
+        for (; this.sentClips !== loaded; this.sentClips = (this.sentClips + 1) >>> 0)
+            clips.push(this.clip(state, STATIC_CLIPS + this.sentClips % DYNAMIC_CLIPS));
+        return clips;
     }
     receive(node, data) {
         const {host} = this;
@@ -387,13 +439,16 @@ class Output {
         const {host, node} = this;
         if (!node) return;
         const wasm = host.exports;
+        wasm.engine_web_audio_clips(this.state, this.statusAt);
+        const clips = this.newClips(this.state, new Uint32Array(host.memory.buffer, this.statusAt, 3)[2]);
         const commandCount = wasm.engine_web_audio_commands(this.state, this.sent[0], this.commandsAt);
         const musicCount = wasm.engine_web_audio_music(this.state, this.sent[1], this.musicAt);
-        if (commandCount || musicCount) {
+        if (commandCount || musicCount || clips.length) {
             const commands = host.view(this.commandsAt, commandCount * COMMAND_BYTES).slice();
             const music = host.view(this.musicAt, musicCount * MUSIC_BYTES).slice();
-            node.port.postMessage({type: 'feed', commands, music, commandBytes: COMMAND_BYTES, musicBytes: MUSIC_BYTES},
-                [commands.buffer, music.buffer]);
+            node.port.postMessage(
+                {type: 'feed', clips, commands, music, commandBytes: COMMAND_BYTES, musicBytes: MUSIC_BYTES},
+                [commands.buffer, music.buffer, ...clips.map(clip => clip.pcm.buffer)]);
             this.sent = [(this.sent[0] + commandCount) >>> 0, (this.sent[1] + musicCount) >>> 0];
         }
     }
