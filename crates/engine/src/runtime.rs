@@ -48,6 +48,11 @@ impl Buttons {
 pub struct Tick<'a> {
     pub index: u64,
     pub sample: u64,
+    /// Host monotonic time of this update, on the same axis as `Playback::playback_ns`.
+    /// `audio.playback()?.sample_at(time_ns)` is the song sample audible now; `Playback::sample`
+    /// alone leads it by the render-ahead and output latency. Catch-up ticks in one update
+    /// share this value, and it differs between a live run and its replay.
+    pub time_ns: u64,
     pub buttons: Buttons,
     pub events: &'a [GameEvent],
     pub ui: &'a [UiInput],
@@ -422,6 +427,7 @@ impl<G: Game> Application for Runtime<G> {
                 ui: &self.tick_ui,
                 index,
                 sample,
+                time_ns: now,
                 buttons: self.input,
                 events: &self.pending[first..read],
             };
@@ -555,6 +561,32 @@ mod tests {
         assert_eq!(app.update(samples_to_ns(1600), &[]), Flow::Present);
         assert_eq!(app.render_resolution(), Some((3840, 2160)));
         assert!(app.picture().overlay.is_none());
+    }
+
+    #[test]
+    fn ticks_carry_the_host_time_of_their_update() {
+        #[derive(Default)]
+        struct Probe(Vec<u64>);
+        impl Game for Probe {
+            fn tick(&mut self, _: &mut World, t: Tick<'_>, _: &mut AudioControl) -> Flow {
+                self.0.push(t.time_ns);
+                Flow::Present
+            }
+        }
+        let (mut app, _) = Runtime::new(
+            Probe::default(),
+            World::default(),
+            Mixer::new(Profile::Basic),
+            None,
+        );
+        // A nonzero origin, as a real host clock has.
+        let start = 7_000_000_000;
+        app.update(start, &[]);
+        app.game.0.clear();
+        let now = start + samples_to_ns(1600);
+        app.update(now, &[]);
+        assert!(app.game.0.len() > 1);
+        assert!(app.game.0.iter().all(|&time| time == now));
     }
 
     #[test]

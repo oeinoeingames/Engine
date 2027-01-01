@@ -248,7 +248,7 @@ impl Menu {
 | Spatial | `Listener::trace`로 거리, 방향, 장애물 계산. `set_emitter`로 개별 음원 상태를 보내고 `schedule_at`으로 예약. 가림 변화는 믹서가 부드럽게 보간 |
 | Rhythm | 출력 시계와 예약 재생에 집중. 게임 스레드에서 BGM 링을 미리 채우고 공간 효과를 우회 |
 
-음악 링은 8,192프레임이다. 32개 클립, 64개 동시 음성, 명령 256개, 공간 음원 슬롯 16개를 사용한다. 쓰기 및 예약 결과를 검사한다. 한 번에 들어가지 않은 음악은 소비가 진행된 뒤 이어서 보낸다. `playback()`은 출력 예정 시각을 샘플 번호와 연결한다. 일시정지와 장치 교체 시 폐기한 큐의 끝을 재생 위치로 오인하지 않도록 [세션](../crates/game/src/session.rs)과 [음악 공급부](../crates/game/src/music.rs)가 기준점을 재설정한다.
+음악 링은 8,192프레임이다. 32개 클립, 64개 동시 음성, 명령 256개, 공간 음원 슬롯 16개를 사용한다. 쓰기 및 예약 결과를 검사한다. 한 번에 들어가지 않은 음악은 소비가 진행된 뒤 이어서 보낸다. `playback()`은 출력 예정 시각을 샘플 번호와 연결한다. 지금 들리는 샘플은 `audio.playback()`의 `sample_at(time.time_ns)`로 구한다. `Playback::sample`은 선행 버퍼와 출력 지연만큼 앞선다. 일시정지와 장치 교체 시 폐기한 큐의 끝을 재생 위치로 오인하지 않도록 [세션](../crates/game/src/session.rs)과 [음악 공급부](../crates/game/src/music.rs)가 기준점을 재설정한다.
 
 `--only-2d` 리듬 패키지 또는 Rust 템플릿에서 `spatial` 기능을 끈 빌드는 Zig의 공간 DSP를 제외한다. Rust 프로젝트는 Cargo 기능 `stage`, `spatial`, `rhythm`과 `package.metadata.relay.only_2d`를 확인한다. 3D를 켜면 Switch 셰이더도 포함하도록 `only_2d = false`를 둔다.
 
