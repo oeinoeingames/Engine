@@ -142,7 +142,7 @@ typedef struct EngineFrame {
     uint32_t view_range_count, shadow_range_count;
     uint64_t fixed_key;
     /* When not null, draw these over a width x height canvas in place of rgba.
-       Only the Switch host reads them. Valid until next update. */
+       The Switch (deko3d) and macOS (Metal) hosts read them. Valid until next update. */
     const EngineQuad *quads;
     uint32_t quad_count, quad_reserved;
 } EngineFrame;

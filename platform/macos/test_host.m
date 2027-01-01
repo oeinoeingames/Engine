@@ -31,6 +31,8 @@ typedef struct TestRun {
     uint32_t fixed;
     const EngineRange *viewRanges, *shadowRanges;
     uint32_t viewRangeCount, shadowRangeCount;
+    const EngineQuad *quads;
+    uint32_t quadCount, quadW, quadH;
 } TestRun;
 
 static const uint8_t Overlay[] = {
@@ -70,6 +72,13 @@ static int32_t update(void *user, uint64_t now, const EngineEvent *events,
     frame->scene.clear_rgb[2] = 0.5;
     if (test->badFrame) {
         frame->rgba = Overlay;
+        return 1;
+    }
+    if (test->quads) {
+        frame->quads = test->quads;
+        frame->quad_count = test->quadCount;
+        frame->width = test->quadW;
+        frame->height = test->quadH;
         return 1;
     }
     if (!test->world) {
@@ -240,12 +249,42 @@ static void test_2d(NSString *path) {
     assert(clear.r == 0 && clear.g == 0 && abs((int)clear.b - 128) <= 1);
 }
 
+// GPU quads: a solid red fill, then the 2x2 image over it. The image's opaque
+// corners win, its half-alpha white texel blends in gamma space (white over red
+// is 255,128,128, not the lighter linear-space mix), and its transparent texel
+// lets the red underneath show through.
+static void test_quads(NSString *directory) {
+    static const EngineQuad quads[] = {
+        {.dest = {0, 0, 2, 2}, .clip = {0, 0, 2, 2}, .tint = 0xff0000ffu}, /* solid red */
+        {.pixels = Overlay, .pitch = 2, .height = 2, .tint = 0xffffffffu,
+         .source = {0, 0, 2, 2}, .dest = {0, 0, 2, 2}, .clip = {0, 0, 2, 2}},
+    };
+    NSString *path = capture((TestRun){.quads = quads, .quadCount = 2, .quadW = 2, .quadH = 2, .stop = YES},
+                             directory, @"quads.png");
+    Pixel pixels[Height][Width] = {0};
+    read_pixels(path, pixels);
+    Pixel red = pixels[10][10], green = pixels[10][100];
+    Pixel blend = pixels[60][10], through = pixels[60][100];
+    printf("quad samples: (%u,%u,%u) (%u,%u,%u) (%u,%u,%u) (%u,%u,%u)\n",
+           red.r, red.g, red.b, green.r, green.g, green.b, blend.r, blend.g, blend.b,
+           through.r, through.g, through.b);
+    assert(red.r == 255 && red.g == 0 && red.b == 0);
+    assert(green.r == 0 && green.g == 255 && green.b == 0);
+    // Gamma-space over: 255*0.5 + {255,0,0}*0.5 per channel.
+    assert(abs((int)blend.r - 255) <= 1 && abs((int)blend.g - 128) <= 2 && abs((int)blend.b - 128) <= 2);
+    assert(through.r == 255 && through.g == 0 && through.b == 0);
+}
+
 static void test_shadow(NSString *shadowPath, NSString *litPath) {
     Pixel shadow[Height][Width] = {0}, lit[Height][Width] = {0};
     read_pixels(shadowPath, shadow);
     read_pixels(litPath, lit);
     Pixel behind = shadow[36][83], noShadow = lit[36][83], outside = shadow[36][103];
-    Pixel block = shadow[36][63], overlay = shadow[12][12];
+    // WorldOverlay is opaque cyan only in its top-left texel; stretched 4x4 to
+    // the frame, bilinear sampling keeps that texel pure near the corner and
+    // fades it out by the second texel. Sample inside the pure region so the
+    // check does not depend on where a given GPU's filter crosses the boundary.
+    Pixel block = shadow[36][63], overlay = shadow[4][4];
     printf("3D samples: shadow red %u, no-shadow red %u, outside red %u, block blue %u\n",
            behind.r, noShadow.r, outside.r, block.b);
     assert(behind.r + 35 < noShadow.r);
@@ -613,6 +652,7 @@ int main(int argc, const char *argv[]) {
         NSString *repeat = capture((TestRun){.stop = YES}, directory, @"overlay-repeat.png");
         assert([[NSData dataWithContentsOfFile:overlay] isEqual:[NSData dataWithContentsOfFile:repeat]]);
         test_2d(overlay);
+        test_quads(directory);
         NSString *shadow = capture((TestRun){.world = YES, .shadow = YES}, directory, @"shadow.png");
         NSString *shadowRepeat = capture((TestRun){.world = YES, .shadow = YES}, directory, @"shadow-repeat.png");
         assert([[NSData dataWithContentsOfFile:shadow] isEqual:[NSData dataWithContentsOfFile:shadowRepeat]]);

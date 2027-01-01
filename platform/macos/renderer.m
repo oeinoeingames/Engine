@@ -1,5 +1,6 @@
 #import "renderer.h"
 #import "audio.h"
+#import "quads.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #include <math.h>
@@ -103,6 +104,7 @@ enum MacPass { MacPassShadow, MacPassWorld, MacPassOverlay, MacPassFinal, MacPas
 @end
 
 enum { FrameSlots = 3 };
+_Static_assert(FrameSlots == MAC_QUAD_SLOTS, "one quad instance buffer per in-flight frame");
 
 static void log_metal_error(const char *operation, NSError *error) {
     fprintf(stderr, "macOS Metal %s: %s\n", operation,
@@ -157,6 +159,8 @@ static double srgb_to_linear(double value) {
     id<MTLDepthStencilState> _ignoreDepth;
     id<MTLTexture> _noShadow;
     id<MTLTexture> _capture;
+    id<MTLTexture> _captureUnorm; /* non-sRGB view of _capture for the quad pass */
+    MacQuads *_quads;
     id<MTLTexture> _surfaceColor;
     id<MTLTexture> _surfaceNormal;
     id<MTLTexture> _surfaceAux;
@@ -190,6 +194,8 @@ static double srgb_to_linear(double value) {
         return nil;
     }
     if (![self prepareOutput:0 world:NO cutout:NO]) return nil;
+    _quads = [[MacQuads alloc] initWithDevice:_device library:_library queue:_queue];
+    if (!_quads) return nil;
     for (NSUInteger i = 0; i < FrameSlots; ++i) _slots[i] = [MacRendererSlot new];
     return self;
 }
@@ -635,17 +641,44 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     return YES;
 }
 
+// Draw the prepared overlay quads over `target` (always _capture). The pass
+// uses a non-sRGB view so blending happens on the stored sRGB bytes, matching
+// the CPU rasterizer and the Switch host. With no world behind, the view is
+// cleared to the scene colour; its raw bytes are the sRGB values directly.
+- (BOOL)encodeQuads:(id<MTLCommandBuffer>)command slot:(NSUInteger)slot
+             target:(id<MTLTexture>)target frame:(const EngineFrame *)frame load:(BOOL)load {
+    if (!_captureUnorm) {
+        _captureUnorm = [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+        if (!_captureUnorm) return NO;
+        _captureUnorm.label = @"Quad composite (non-sRGB view)";
+    }
+    const float *clear = frame->scene.clear_rgb;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = _captureUnorm;
+    pass.colorAttachments[0].loadAction = load ? MTLLoadActionLoad : MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(clear[0], clear[1], clear[2], 1);
+    id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) return NO;
+    encoder.label = @"Overlay quads";
+    [_quads encode:encoder slot:slot width:frame->width height:frame->height];
+    [encoder endEncoding];
+    return YES;
+}
+
 - (BOOL)submitFrame:(const EngineFrame *)frame drawable:(id<CAMetalDrawable>)drawable
               width:(NSUInteger)width height:(NSUInteger)height keepCapture:(BOOL)keepCapture
          outputMode:(uint32_t)outputMode headroom:(float)headroom
             options:(const EngineOptions *)options index:(uint64_t)index {
     const EngineScene *scene = &frame->scene;
     BOOL world = scene->vertex_count != 0;
-    BOOL overlay = frame->rgba != NULL;
+    // The engine sends either a rasterized overlay or GPU quads, never both.
+    BOOL quads = frame->quads != NULL;
+    BOOL overlay = frame->rgba != NULL && !quads;
     uint32_t shadowSize = scene->shadow_size;
     BOOL shadow = world && shadowSize != 0;
     BOOL effects = world && frame->effect_count && !options->debug_view;
-    if ((overlay && (!frame->width || !frame->height || frame->width > 16384 || frame->height > 16384)) ||
+    if (((overlay || quads) && (!frame->width || !frame->height || frame->width > 16384 || frame->height > 16384)) ||
         (world && (!scene->vertices || scene->vertex_count % 3 ||
                    frame->fixed_vertices > scene->vertex_count ||
                    !ranges_valid(frame->view_ranges, frame->view_range_count, scene->vertex_count) ||
@@ -655,7 +688,9 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
         fprintf(stderr, "macOS Metal rejected an invalid frame packet\n");
         return NO;
     }
-    NSUInteger formatIndex = outputMode != ENGINE_OUTPUT_SDR;
+    // Overlay quads blend on stored sRGB bytes, so they compose into an SDR
+    // target viewed as non-sRGB. A quad frame therefore presents as SDR.
+    NSUInteger formatIndex = !quads && outputMode != ENGINE_OUTPUT_SDR;
     float aa = world && !options->debug_view ? scene->reserved : ENGINE_AA_OFF;
     NSUInteger requested = aa == ENGINE_AA_MSAA_4X ? 4 : aa == ENGINE_AA_MSAA_2X ? 2 : 1;
     BOOL msaa = requested > 1 && [_device supportsTextureSampleCount:requested];
@@ -669,6 +704,9 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     uint64_t uploaded = 0;
     MacRendererSlot *slot = _slots[_nextSlot];
     if (overlay && ![self uploadOverlay:frame slot:slot count:&uploaded]) return NO;
+    uint32_t quadDraws = 0;
+    if (quads && ![_quads prepareFrame:frame index:index slot:_nextSlot
+                             uploaded:&uploaded draws:&quadDraws]) return NO;
     if (world) {
         if (![self uploadScene:frame slot:slot width:width height:height count:&uploaded] ||
             ![self uploadSurface:frame count:&uploaded] ||
@@ -733,22 +771,26 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     }
     id<MTLTexture> target = drawable.texture;
     BOOL scaled = target && !texture_matches(target, width, height);
-    if (keepCapture || !target || scaled) {
+    // Quads compose into _capture so it can be viewed as non-sRGB (drawables cannot).
+    if (keepCapture || !target || scaled || quads) {
         if (!texture_matches(_capture, width, height) || _capture.pixelFormat != format) {
             _capture = make_texture(_device, width, height, format, MTLStorageModePrivate,
-                                    MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, @"Internal color");
+                                    MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
+                                    MTLTextureUsagePixelFormatView, @"Internal color");
+            _captureUnorm = nil;
             if (!_capture) return NO;
         }
         target = _capture;
     } else {
         _capture = nil;
+        _captureUnorm = nil;
     }
     uint64_t encodeStart = sample ? mac_now_ns(_clock) : 0;
     if (sample) {
         sample->upload_ns = encodeStart - uploadStart;
         sample->upload_bytes = uploaded;
         sample->vertices = scene->vertex_count;
-        sample->draws = world + shadow + effects + overlay + fxaa + scaled;
+        sample->draws = world + shadow + effects + (quads ? quadDraws : overlay) + fxaa + scaled;
         sample->render_width = width;
         sample->render_height = height;
     }
@@ -761,9 +803,13 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
     if (!split) {
         id<MTLCommandBuffer> command = commands[MacPassFinal] = [self commandNamed:@"Engine frame"];
         if (!command ||
-            (shadow && ![self encodeShadow:command slot:slot lighting:&light frame:frame]) ||
-            ![self encodeColor:command slot:slot frame:frame lighting:&light target:target
-                      formatIndex:pipelineIndex world:world effects:effects overlay:overlay loadColor:NO]) return NO;
+            (shadow && ![self encodeShadow:command slot:slot lighting:&light frame:frame])) return NO;
+        if (quads) {
+            if (world && ![self encodeColor:command slot:slot frame:frame lighting:&light target:target
+                                formatIndex:pipelineIndex world:YES effects:effects overlay:NO loadColor:NO]) return NO;
+            if (![self encodeQuads:command slot:_nextSlot target:target frame:frame load:world]) return NO;
+        } else if (![self encodeColor:command slot:slot frame:frame lighting:&light target:target
+                          formatIndex:pipelineIndex world:world effects:effects overlay:overlay loadColor:NO]) return NO;
     } else {
         if (shadow) {
             id<MTLCommandBuffer> command = commands[MacPassShadow] = [self commandNamed:@"Engine shadow"];
@@ -776,7 +822,10 @@ static uint64_t command_gpu_ns(id<MTLCommandBuffer> command) {
                 ![self encodeColor:command slot:slot frame:frame lighting:&light target:target
                         formatIndex:pipelineIndex world:YES effects:effects overlay:NO loadColor:NO]) return NO;
         }
-        if (overlay || !world) {
+        if (quads) {
+            id<MTLCommandBuffer> command = commands[MacPassOverlay] = [self commandNamed:@"Engine quads"];
+            if (!command || ![self encodeQuads:command slot:_nextSlot target:target frame:frame load:world]) return NO;
+        } else if (overlay || !world) {
             NSUInteger pass = overlay ? MacPassOverlay : MacPassFinal;
             id<MTLCommandBuffer> command = commands[pass] = [self commandNamed:overlay ? @"Engine overlay" : @"Engine clear"];
             if (!command ||

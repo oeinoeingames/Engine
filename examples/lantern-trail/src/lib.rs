@@ -633,8 +633,8 @@ impl Game for LanternTrail {
             }
         }
         if let Some(art) = &self.art {
-            // The Switch host draws the commands on the GPU.
-            canvas.set_deferred(cfg!(target_os = "none"));
+            // The Switch and macOS hosts draw the commands on the GPU.
+            canvas.set_deferred(engine::host::GPU_QUADS);
             art.draw(self, fraction, &mut canvas);
         }
         self.canvas = Some(canvas);

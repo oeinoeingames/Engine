@@ -99,6 +99,7 @@ fn main() {
         build
             .file(dir.join("engine_host.m"))
             .file(dir.join("renderer.m"))
+            .file(dir.join("quads.m"))
             .file(dir.join("audio.m"))
             .file(root.join("platform/video/video.c"))
             .file(root.join("platform/video/source_avf.m"))

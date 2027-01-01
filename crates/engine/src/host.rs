@@ -9,6 +9,12 @@ pub const EFFECTS: bool = cfg!(all(
     feature = "3d",
     any(target_os = "macos", windows, target_os = "none")
 ));
+/// Whether this platform's renderer draws `Picture::quads` on the GPU instead
+/// of a CPU-rasterized overlay. A deferred canvas keeps its draw commands for
+/// such a host (see [`crate::graphics::Canvas::set_deferred`]); elsewhere it
+/// rasterizes to pixels as before. The Switch (deko3d) and macOS (Metal) hosts
+/// consume the commands; the web and Windows hosts still take the overlay.
+pub const GPU_QUADS: bool = cfg!(any(target_os = "none", target_os = "macos"));
 /// Longest `Picture::effects` a host accepts.
 pub const MAX_EFFECTS: usize = 65536;
 pub const MAX_INPUTS: usize = 64;

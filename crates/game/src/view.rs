@@ -102,8 +102,8 @@ impl<'a> View<'a> {
     ) -> Self {
         let budget = Budget::new(limit);
         let mut frame = Canvas::scaled(W as u32, H as u32, 2).unwrap();
-        // The Switch host draws the commands on the GPU.
-        frame.set_deferred(cfg!(target_os = "none"));
+        // The Switch and macOS hosts draw the commands on the GPU.
+        frame.set_deferred(engine::host::GPU_QUADS);
         Self {
             cache: Cache::new(budget.cache.min(budget.usable().saturating_sub(required))),
             budget,
@@ -181,6 +181,7 @@ impl<'a> View<'a> {
                 .map(|stage| (&self.packet, stage.vertices())),
             #[cfg(feature = "3d")]
             effects: &[],
+            #[cfg(feature = "3d")]
             fixed: None,
         }
     }
