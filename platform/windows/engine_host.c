@@ -271,6 +271,12 @@ static void cancel_mouse(WindowsHost *host) {
     if (GetCapture() == host->window) ReleaseCapture();
 }
 
+/* Windows also turns touch and pen into mouse messages. A physical-input game
+   already received those as touch. */
+static BOOL emulated_mouse(void) {
+    return (GetMessageExtraInfo() & 0xffffff00) == 0xff515700;
+}
+
 /* The picture position of a client point as 0..65535 fractions, rounded up so
    the game's own scaling lands on the same pixel. False outside the picture,
    with the position clamped to its edge. */
@@ -308,7 +314,8 @@ static void track_pointer(WindowsHost *host, POINT at, BOOL over) {
 
 /* 120 units a notch like WHEEL_DELTA, positive right and down. */
 static void wheel(WindowsHost *host, UINT message, WPARAM key, LPARAM data) {
-    if (host->suspended || !(host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) return;
+    if (host->suspended || emulated_mouse() ||
+        !(host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) return;
     POINT at = {GET_X_LPARAM(data), GET_Y_LPARAM(data)}; /* screen coordinates */
     if (!ScreenToClient(host->window, &at)) return;
     track_pointer(host, at, TRUE);
@@ -329,7 +336,10 @@ static void wheel(WindowsHost *host, UINT message, WPARAM key, LPARAM data) {
 /* Covers a resize or capture release under a still mouse. */
 static void poll_pointer(WindowsHost *host) {
     POINT at;
+    CURSORINFO cursor = {.cbSize = sizeof(cursor)};
     if (GetForegroundWindow() != host->window || !GetCursorPos(&at)) return;
+    /* Touch and pen drag the system cursor along and hide it. That is not the mouse. */
+    if (GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SUPPRESSED)) return;
     BOOL over = WindowFromPoint(at) == host->window;
     if (ScreenToClient(host->window, &at)) track_pointer(host, at, over);
 }
@@ -780,10 +790,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARA
     case WM_LBUTTONUP:
     case WM_MOUSEMOVE:
         if (host->background) return 0;
-        /* Windows also turns touch and pen into mouse messages. A physical-input
-           game already received those as touch. */
-        BOOL emulated = (GetMessageExtraInfo() & 0xffffff00) == 0xff515700;
-        if (message != WM_MOUSEMOVE && !emulated && !host->suspended &&
+        if (message != WM_MOUSEMOVE && !emulated_mouse() && !host->suspended &&
             (host->options->keypad & ENGINE_KEYPAD_PHYSICAL)) {
             /* The click's own position precedes its button. */
             track_pointer(host, (POINT){GET_X_LPARAM(data), GET_Y_LPARAM(data)}, TRUE);
@@ -1080,6 +1087,12 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
         if (!window) {
             host.window = NULL;
             goto cleanup;
+        }
+        if (options->keypad & ENGINE_KEYPAD_PHYSICAL) {
+            /* The game reads contacts itself. Gestures would also scroll and
+               right-click for it. */
+            GESTURECONFIG gestures = {0, 0, GC_ALLGESTURES};
+            SetGestureConfig(window, 0, 1, &gestures, sizeof(gestures));
         }
         if (!host.background && options->ui && (options->keypad & ENGINE_KEYPAD_LOOK)) {
             RAWINPUTDEVICE mouse = {1, 2, 0, window};
