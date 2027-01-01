@@ -11,6 +11,8 @@ export interface StartOptions {
   imports?(memory: () => WebAssembly.Memory): WebAssembly.Imports;
   /** Where saves go. Defaults to localStorage. */
   storage?: Pick<Storage, "getItem" | "setItem">;
+  /** false keeps 2D drawing on the CPU. By default a deferred canvas is drawn with WebGL2. */
+  gpuQuads?: boolean;
   /** URL for a video the game opens by path. Defaults to the path itself; "" skips it. */
   video?(path: string): string;
   /** Called once when the game ends, with null after a normal exit. */

@@ -378,6 +378,9 @@ class Host {
         this.exports = instance.exports;
         this.memory = this.exports.memory;
         this.exports.engine_web_init?.();
+        this.renderer = this.createRenderer();
+        // The game keeps draw commands instead of pixels when they can be drawn.
+        this.exports.engine_web_gpu_quads?.(this.renderer.quads ? 1 : 0);
         // Private pages for host-owned buffers. The Rust allocator accepts gaps.
         this.eventsAt = this.memory.grow(1) * 65536;
         this.frameAt = this.eventsAt + MAX_INPUTS * EVENT_BYTES;
@@ -387,6 +390,15 @@ class Host {
             throw new Error(`the game ended before opening its host (exit code ${code})`);
         } catch (error) {
             if (error !== UNWIND) throw this.explain(error);
+        }
+    }
+
+    createRenderer() {
+        try {
+            return new Renderer(this.canvas, this.settings.gpuQuads !== false);
+        } catch (error) {
+            console.warn('Relay: WebGL2 failed, drawing on a 2D canvas', error);
+            return new Canvas2DRenderer(this.canvas);
         }
     }
 
@@ -419,7 +431,6 @@ class Host {
         this.keypad = u32(at, 72);
         this.lookEnabled = this.ui && (this.keypad & LOOK) !== 0;
         this.keymap = this.keypad & KEYS ? keypadKeys(/Mac|iP/.test(navigator.platform)) : LANE_KEYS;
-        this.renderer = new Renderer(this.canvas);
         this.output = new Output(this, u32(at, 12));
         this.listen();
         this.measure();
@@ -701,7 +712,7 @@ class Host {
             this.setSuspended();
         });
         on(canvas, 'webglcontextlost', e => e.preventDefault());
-        on(canvas, 'webglcontextrestored', () => { this.renderer = new Renderer(canvas); });
+        on(canvas, 'webglcontextrestored', () => { this.renderer = this.createRenderer(); });
         this.observer = new ResizeObserver(() => this.guard(() => this.measure()));
         this.observer.observe(canvas);
     }
@@ -803,6 +814,10 @@ class Host {
         const count = u32(16), width = u32(4), height = u32(8), sw = u32(304), sh = u32(308);
         return {
             overlay: u32(0) ? {pixels: rgba(0, width, height), width, height} : null,
+            quads: u32(392) ? {
+                memory: new Uint8Array(buffer), words: new Int32Array(buffer, u32(392), u32(396) * QUAD_WORDS),
+                count: u32(396), width, height,
+            } : null,
             scene: {
                 vertexCount: count,
                 vertices: count ? new Uint8Array(buffer, u32(12), count * VERTEX_BYTES) : null,

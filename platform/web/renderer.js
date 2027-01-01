@@ -306,8 +306,356 @@ const linear = c => {
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
 
-class Renderer {
+// A deferred canvas sends its draw commands (EngineQuad) instead of pixels. The
+// shader repeats the sampling of runtime/core.zig with whole texel fetches, so
+// the picture matches the CPU rasterizer apart from the blend unit's rounding.
+const QUAD_WORDS = 22, INSTANCE_WORDS = 16;
+const ATLAS_SIDE = 2048, SMALL_SIDE = 512; // images up to SMALL_SIDE share the atlas
+const LARGE_COUNT = 64, LARGE_BYTES = 256 * 1024 * 1024; // beyond these, unused images go
+const FLIP_X = 1, FLIP_Y = 2, SOLID = 4, LARGE = 8, OPAQUE = 16;
+const QUAD_VERTEX = HEADER + `
+layout(location = 0) in ivec4 shown; // x0 y0 x1 y1 after clipping
+layout(location = 1) in ivec4 dest;
+layout(location = 2) in ivec4 source;
+layout(location = 3) in ivec3 place; // atlas x y, flags
+layout(location = 4) in uvec4 tint;
+uniform vec2 canvas;
+flat out ivec4 vDest, vSource;
+flat out ivec3 vPlace;
+flat out uvec4 vTint;
+flat out ivec2 vMode; // 0 nearest, 1 bilinear, 2 box
+int pick(int s, int d) { return s > d ? 2 : d % s == 0 ? 0 : 1; }
+void main() {
+    vec2 at = vec2((gl_VertexID & 1) != 0 ? shown.z : shown.x, (gl_VertexID & 2) != 0 ? shown.w : shown.y);
+    // Row zero of the target is the top of the canvas, as in an uploaded overlay.
+    gl_Position = vec4(at / canvas * 2.0 - 1.0, 0.0, 1.0);
+    vDest = dest;
+    vSource = source;
+    vPlace = place;
+    vTint = tint;
+    vMode = (place.z & ${SOLID}) != 0 ? ivec2(0) : ivec2(pick(source.z, dest.z), pick(source.w, dest.w));
+}`;
+const QUAD_FRAGMENT = HEADER + `
+uniform sampler2D atlas, large;
+flat in ivec4 vDest, vSource;
+flat in ivec3 vPlace;
+flat in uvec4 vTint;
+flat in ivec2 vMode;
+out vec4 color;
+
+uvec4 fetch(int x, int y) {
+    ivec2 at = vSource.xy + vPlace.xy + ivec2(x, y);
+    vec4 t = (vPlace.z & ${LARGE}) != 0 ? texelFetch(large, at, 0) : texelFetch(atlas, at, 0);
+    return uvec4(t * 255.0 + 0.5);
+}
+int whole(int off, int s, int d, bool flip) {
+    int u = int(uint(off) * uint(s) / uint(d));
+    return flip ? s - 1 - u : u;
+}
+// The source texels one pixel reads along an axis, as axisTaps in core.zig.
+// Integer positions avoid depending on how the GPU rounds a division.
+int taps(int mode, int off, int s, int d, bool flip, out int index[8], out float weight[8]) {
+    if (mode == 0) {
+        index[0] = clamp(whole(off, s, d, flip), 0, s - 1);
+        weight[0] = 1.0;
+        return 1;
+    }
+    if (mode == 1) {
+        int at = (2 * off + 1) * s;
+        if (flip) at = 2 * d * s - at;
+        int t = at - d;
+        int base = t < 0 ? -1 : t / (2 * d);
+        float part = float(t - base * 2 * d) / float(2 * d);
+        index[0] = clamp(base, 0, s - 1);
+        index[1] = clamp(base + 1, 0, s - 1);
+        weight[0] = 1.0 - part;
+        weight[1] = part;
+        return 2;
+    }
+    int n = clamp((s + d - 1) / d, 2, 8);
+    int first = flip ? 2 * n * d - 2 * n * (off + 1) : 2 * n * off;
+    for (int k = 0; k < n; ++k) {
+        int at = first + 2 * k + 1;
+        index[k] = at < 0 ? 0 : clamp(int(uint(s) * uint(at) / uint(2 * n * d)), 0, s - 1);
+        weight[k] = 1.0 / float(n);
+    }
+    return n;
+}
+// The integer path for opaque pictures, as enlarge() in core.zig.
+int position(int off, int s, int d) {
+    int at = (2 * off + 1) * s;
+    return clamp(at / (2 * d) * 256 + at % (2 * d) * 256 / (2 * d) - 128, 0, (s - 1) * 256);
+}
+uvec4 mixed(uvec4 a, uvec4 b, int w) { return (a * uint(256 - w) + b * uint(w) + 128u) >> 8u; }
+
+uvec4 sampled(ivec2 off) {
+    bool flipX = (vPlace.z & ${FLIP_X}) != 0, flipY = (vPlace.z & ${FLIP_Y}) != 0;
+    ivec2 s = vSource.zw, d = vDest.zw;
+    if (vMode == ivec2(0)) return fetch(whole(off.x, s.x, d.x, flipX), whole(off.y, s.y, d.y, flipY));
+    if ((vPlace.z & ${OPAQUE}) != 0 && vMode == ivec2(1)) {
+        int x = position(off.x, s.x, d.x), y = position(off.y, s.y, d.y);
+        int left = x >> 8, right = min(left + 1, s.x - 1), top = y >> 8, bottom = min(top + 1, s.y - 1);
+        return mixed(mixed(fetch(left, top), fetch(left, bottom), y & 255),
+                     mixed(fetch(right, top), fetch(right, bottom), y & 255), x & 255);
+    }
+    int xs[8], ys[8];
+    float xw[8], yw[8];
+    int nx = taps(vMode.x, off.x, s.x, d.x, flipX, xs, xw);
+    int ny = taps(vMode.y, off.y, s.y, d.y, flipY, ys, yw);
+    uvec4 first = fetch(xs[0], ys[0]);
+    bool even_ = true;
+    vec4 sum = vec4(0.0); // colour weighted by alpha, then alpha
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            uvec4 p = fetch(xs[i], ys[j]);
+            even_ = even_ && p == first;
+            float aw = float(p.a) * (xw[i] * yw[j]);
+            sum += vec4(vec3(p.rgb), 1.0) * aw;
+        }
+    }
+    if (even_) return first.a == 0u ? uvec4(0u) : first;
+    if (sum.a <= 0.0) return uvec4(0u);
+    vec4 v = vec4(sum.rgb / sum.a, sum.a);
+    return uvec4(min(v + 0.5, 255.0));
+}
+void main() {
+    uvec4 c = vTint;
+    if ((vPlace.z & ${SOLID}) == 0) {
+        c = sampled(ivec2(gl_FragCoord.xy) - vDest.xy);
+        if (vTint != uvec4(255u)) c = (c * vTint + 127u) / 255u;
+    }
+    color = vec4(c) / 255.0;
+}`;
+// The quads target holds premultiplied colour. The overlay blend wants straight.
+const QUAD_OVERLAY = OVERLAY.replace('vec4 c = texture(source, uv);',
+    'vec4 c = texture(source, uv);\n    if (c.a > 0.0) c.rgb = min(c.rgb / c.a, 1.0);');
+
+class Quads {
+    constructor(renderer) {
+        const gl = this.gl = renderer.gl;
+        this.renderer = renderer;
+        renderer.program('quads', QUAD_VERTEX, QUAD_FRAGMENT, ['atlas', 'large']);
+        this.limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        this.side = Math.min(ATLAS_SIDE, this.limit);
+        this.atlas = this.storage(this.side, this.side);
+        this.vao = gl.createVertexArray();
+        this.buffer = gl.createBuffer();
+        this.fbo = gl.createFramebuffer();
+        gl.bindVertexArray(this.vao);
+        for (let i = 0; i < 5; ++i) {
+            gl.enableVertexAttribArray(i);
+            gl.vertexAttribDivisor(i, 1);
+        }
+        this.instances = new Int32Array(0);
+        this.large = new Map();
+        this.largeBytes = 0;
+        this.frame = 0;
+        this.forget();
+    }
+
+    storage(width, height) {
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0);
+        const id = this.renderer.texture(gl.NEAREST, gl.CLAMP_TO_EDGE);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+        return id;
+    }
+
+    forget() {
+        this.entries = new Map();
+        this.shelfX = this.shelfY = this.shelfHeight = 0;
+    }
+
+    upload(texture, x, y, width, height, memory, at) {
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, memory, at);
+    }
+
+    // A place in the atlas, or null when it is full.
+    small(key, width, height) {
+        let entry = this.entries.get(key);
+        if (entry && entry.width === width && entry.height === height) return entry;
+        if (this.shelfX + width > this.side) {
+            this.shelfX = 0;
+            this.shelfY += this.shelfHeight;
+            this.shelfHeight = 0;
+        }
+        if (this.shelfY + height > this.side) return null;
+        entry = {x: this.shelfX, y: this.shelfY, width, height, revision: null};
+        this.shelfX += width;
+        this.shelfHeight = Math.max(this.shelfHeight, height);
+        this.entries.set(key, entry);
+        return entry;
+    }
+
+    // A texture of its own, kept until the limits push it out.
+    own(key, width, height) {
+        let entry = this.large.get(key);
+        if (entry && (entry.width !== width || entry.height !== height)) {
+            this.discard(key, entry);
+            entry = undefined;
+        }
+        if (!entry) {
+            entry = {x: 0, y: 0, width, height, revision: null, texture: this.storage(width, height)};
+            this.large.set(key, entry);
+            this.largeBytes += width * height * 4;
+        }
+        entry.used = this.frame;
+        return entry;
+    }
+
+    discard(key, entry) {
+        this.gl.deleteTexture(entry.texture);
+        this.largeBytes -= entry.width * entry.height * 4;
+        this.large.delete(key);
+    }
+
+    trim() {
+        if (this.large.size <= LARGE_COUNT && this.largeBytes <= LARGE_BYTES) return;
+        const idle = [...this.large].filter(([, e]) => e.used !== this.frame).sort((a, b) => a[1].used - b[1].used);
+        for (const [key, entry] of idle) {
+            if (this.large.size <= LARGE_COUNT && this.largeBytes <= LARGE_BYTES) break;
+            this.discard(key, entry);
+        }
+    }
+
+    // Upload what changed and list the instances. False when the atlas filled up.
+    collect({memory, words, count, width, height}, spill) {
+        const out = this.instances, batches = this.batches = [];
+        let n = 0, batch = null;
+        for (let q = 0; q < count * QUAD_WORDS; q += QUAD_WORDS) {
+            const dx = words[q + 12], dy = words[q + 13], dw = words[q + 14], dh = words[q + 15];
+            const cx = words[q + 16], cy = words[q + 17];
+            const x0 = Math.max(0, dx, cx), y0 = Math.max(0, dy, cy);
+            const x1 = Math.min(width, dx + dw, cx + words[q + 18]), y1 = Math.min(height, dy + dh, cy + words[q + 19]);
+            const tint = words[q + 7];
+            if (x1 <= x0 || y1 <= y0 || tint >>> 24 === 0) continue;
+            const pixels = words[q] >>> 0;
+            let flags = SOLID, place = null, texture = null;
+            const sw = words[q + 10], sh = words[q + 11];
+            if (pixels) {
+                const w = words[q + 5], h = words[q + 6];
+                if (w > this.limit || h > this.limit) {
+                    if (!this.warned) console.warn(`Relay: a ${w}x${h} image is too large for this GPU`);
+                    this.warned = true;
+                    continue;
+                }
+                const low = words[q + 2] >>> 0, high = words[q + 3] >>> 0;
+                const key = high ? `${high}:${low}` : low || `at ${pixels}`;
+                // Pixels without a name are read again every frame.
+                const revision = high || low ? words[q + 4] >>> 0 : -this.frame;
+                const shared = w <= SMALL_SIDE && h <= SMALL_SIDE && w <= this.side && h <= this.side;
+                if (shared) place = this.small(key, w, h);
+                if (shared && !place && !spill) return false;
+                flags = words[q + 20] & (FLIP_X | FLIP_Y);
+                if (!place) {
+                    place = this.own(key, w, h);
+                    texture = place.texture;
+                    flags |= LARGE;
+                }
+                if (place.revision !== revision) {
+                    this.upload(texture ?? this.atlas, place.x, place.y, w, h, memory, pixels);
+                    place.revision = revision;
+                }
+                if (words[q + 20] & 0x200 && !(flags & (FLIP_X | FLIP_Y)) && tint === -1 && sw <= 4096 && x1 - x0 <= 4096)
+                    flags |= OPAQUE;
+            }
+            // Only a change of own texture starts another draw call.
+            if (!batch || (texture && batch.texture && batch.texture !== texture)) {
+                batch = {texture, first: n, count: 0};
+                batches.push(batch);
+            }
+            batch.texture ??= texture;
+            out.set([x0, y0, x1, y1, dx, dy, dw, dh, words[q + 8], words[q + 9], sw, sh,
+                place?.x ?? 0, place?.y ?? 0, flags, tint], n * INSTANCE_WORDS);
+            ++batch.count;
+            ++n;
+        }
+        this.used = n;
+        return true;
+    }
+
+    // Draw into `target`, a width x height RGBA8 texture.
+    draw(quads, target) {
+        const gl = this.gl, {count, width, height} = quads;
+        ++this.frame;
+        if (this.instances.length < count * INSTANCE_WORDS)
+            this.instances = new Int32Array(count * INSTANCE_WORDS * 2);
+        // Nothing may sample the target while its own texture units hold it.
+        this.renderer.bind(0, null);
+        if (!this.collect(quads, false)) {
+            this.forget();
+            // A frame that overflows an empty atlas gives the rest their own textures.
+            if (!this.collect(quads, false)) {
+                this.forget();
+                this.collect(quads, true);
+            }
+        }
+        this.trim();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+        gl.viewport(0, 0, width, height);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const at = this.renderer.program('quads', QUAD_VERTEX, QUAD_FRAGMENT, ['atlas', 'large']);
+        gl.uniform2f(at.canvas, width, height);
+        gl.bindVertexArray(this.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, this.instances.subarray(0, this.used * INSTANCE_WORDS), gl.STREAM_DRAW);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        this.renderer.bind(0, this.atlas);
+        const stride = INSTANCE_WORDS * 4;
+        for (const batch of this.batches) {
+            const base = batch.first * stride;
+            [4, 4, 4, 3].forEach((size, i) => gl.vertexAttribIPointer(i, size, gl.INT, stride, base + i * 16));
+            gl.vertexAttribIPointer(4, 4, gl.UNSIGNED_BYTE, stride, base + 60);
+            this.renderer.bind(1, batch.texture);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count);
+        }
+        gl.disable(gl.BLEND);
+        this.renderer.bind(1, null);
+    }
+
+    dispose() {
+        const gl = this.gl;
+        [this.atlas, ...[...this.large.values()].map(e => e.texture)].forEach(t => gl.deleteTexture(t));
+        gl.deleteBuffer(this.buffer);
+        gl.deleteVertexArray(this.vao);
+        gl.deleteFramebuffer(this.fbo);
+    }
+}
+
+// Only shows a CPU-rasterized overlay, for a browser without WebGL2.
+class Canvas2DRenderer {
     constructor(canvas) {
+        this.context = canvas.getContext('2d', {alpha: false});
+        if (!this.context) throw new Error('this browser cannot draw on the canvas');
+        this.layer = document.createElement('canvas');
+    }
+    draw(frame, size, [x, y, w, h]) {
+        if (frame.scene.vertexCount) throw new Error('WebGL2 is unavailable, so 3D cannot be drawn');
+        const {context, layer} = this, o = frame.overlay;
+        const [r, g, b] = frame.scene.clear;
+        context.fillStyle = '#000';
+        context.fillRect(0, 0, context.canvas.width, context.canvas.height);
+        context.fillStyle = `rgb(${r * 255} ${g * 255} ${b * 255})`;
+        const top = context.canvas.height - y - h; // viewport rows count from the bottom
+        context.fillRect(x, top, w, h);
+        if (!o) return;
+        if (layer.width !== o.width || layer.height !== o.height) Object.assign(layer, {width: o.width, height: o.height});
+        const pixels = new Uint8ClampedArray(o.pixels.buffer, o.pixels.byteOffset, o.pixels.length);
+        layer.getContext('2d').putImageData(new ImageData(pixels, o.width, o.height), 0, 0);
+        context.imageSmoothingEnabled = false;
+        context.drawImage(layer, x, top, w, h);
+    }
+    dispose() {}
+}
+
+class Renderer {
+    constructor(canvas, gpuQuads = true) {
         const gl = canvas.getContext('webgl2', {
             alpha: false, antialias: false, depth: false, stencil: false,
             powerPreference: 'high-performance',
@@ -326,6 +674,13 @@ class Renderer {
             gl.vertexAttribPointer(i, 4, gl.FLOAT, false, VERTEX_BYTES, i * 16);
         }
         this.maxSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.SRGB8_ALPHA8, gl.SAMPLES)[0] ?? 0;
+        if (gpuQuads) {
+            try {
+                this.quads = new Quads(this);
+            } catch (error) {
+                console.warn('Relay: drawing 2D on the CPU', error);
+            }
+        }
     }
 
     program(name, vertex, fragment, samplers) {
@@ -531,7 +886,7 @@ class Renderer {
             gl.clearColor(...frame.scene.clear.map(linear), 1);
             gl.clear(gl.COLOR_BUFFER_BIT);
         }
-        const o = frame.overlay;
+        const o = frame.quads ?? frame.overlay;
         if (o) {
             const key = `${o.width}x${o.height}`;
             gl.activeTexture(gl.TEXTURE0);
@@ -541,11 +896,16 @@ class Renderer {
                 gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, o.width, o.height);
                 this.overlayKey = key;
             }
-            gl.bindTexture(gl.TEXTURE_2D, this.overlay);
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, o.width, o.height, gl.RGBA, gl.UNSIGNED_BYTE, o.pixels);
+            if (frame.quads) {
+                this.quads?.draw(o, this.overlay);
+            } else {
+                gl.bindTexture(gl.TEXTURE_2D, this.overlay);
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, o.width, o.height, gl.RGBA, gl.UNSIGNED_BYTE, o.pixels);
+            }
             gl.enable(gl.BLEND);
             gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            this.fullscreen('overlay', OVERLAY, this.overlay, output.fbo, [0, 0, width, height], -1);
+            const [name, fragment] = frame.quads ? ['quads overlay', QUAD_OVERLAY] : ['overlay', OVERLAY];
+            this.fullscreen(name, fragment, this.overlay, output.fbo, [0, 0, width, height], -1);
             gl.disable(gl.BLEND);
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -556,6 +916,7 @@ class Renderer {
 
     dispose() {
         const gl = this.gl;
+        this.quads?.dispose();
         [...this.targets.keys()].forEach(name => this.drop(name));
         [this.colors, this.normals, this.aux, this.atlas, this.overlay].forEach(t => t && gl.deleteTexture(t));
         this.programs.forEach(p => gl.deleteProgram(p.id));

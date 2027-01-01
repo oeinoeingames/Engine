@@ -39,6 +39,7 @@ rustup target add wasm32-unknown-unknown
 ```
 
 - `wasm`과 `pack`에는 URL 대신 `Response`, `ArrayBuffer`, `Uint8Array`나 그 Promise를 줄 수 있다. 번들러를 쓰면 번들러가 돌려준 URL을 넘긴다.
+- 2D는 WebGL2로 그린다([GPU 2D 그리기](gpu-2d.md)). `gpuQuads: false`를 주면 CPU로 칠한다.
 - 해상도는 canvas의 CSS 크기와 기기 배율을 따른다. 상한은 2560×1440이다. `ui: false` 게임은 비율을 유지하고 남는 곳을 검게 둔다.
 - 키보드는 canvas에 포커스가 있을 때만 받는다. 페이지의 다른 입력란에는 영향을 주지 않는다.
 - 브라우저는 클릭이나 키 입력 전까지 소리를 막는다. 버튼을 누를 때 `start()`를 부르면 처음부터 소리가 난다.

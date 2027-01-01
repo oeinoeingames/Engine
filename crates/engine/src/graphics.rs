@@ -4,7 +4,7 @@
 //! so scaled sprites stay smooth instead of blocky. See `runtime/core.zig`.
 //! A transparent target may also be presented on top of the GPU's 3D pass.
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::{BTreeMap, Entry};
 use alloc::vec::Vec;
 use core::{marker::PhantomData, ptr};
 
@@ -110,9 +110,22 @@ impl<'a> Texture<'a> {
             opaque_pixels: false,
         })
     }
+    /// Pixels that never change, such as embedded or leaked art. A deferred
+    /// canvas points at them without copying or comparing, and a GPU host
+    /// uploads them once.
+    pub fn fixed(width: u32, height: u32, bytes: &'static [u8]) -> Option<Self> {
+        // An immutable slice that lives forever is named by where it is. The
+        // high bit keeps these apart from `texture_key` counting up from one.
+        Self::new(width, height, bytes).map(|texture| Self {
+            key: 1 << 62 | bytes.as_ptr() as u64,
+            retained: true,
+            ..texture
+        })
+    }
     /// Name the content so a GPU host uploads it once. Keep `key` (from
     /// [`texture_key`]) for one image and change `revision` when its pixels do.
-    /// Without a key the pixels are uploaded every frame.
+    /// Without a key a deferred canvas compares the pixels with the previous
+    /// frame's copy to find out whether to upload them again.
     pub fn keyed(self, key: u64, revision: u32) -> Self {
         Self {
             key,
@@ -157,11 +170,16 @@ const OPAQUE: u32 = 0x200;
 /// A deferred canvas's own copy of an image it was asked to draw.
 struct Held {
     pixels: Box<[u8]>,
+    /// The name and revision a GPU host sees.
+    key: u64,
     revision: u32,
+    /// The last clear generation and paint call that drew it.
     used: u64,
+    paint: u64,
 }
-/// Name, or address for unnamed pixels, then width and height.
-type HeldKey = (u64, usize, u32, u32);
+/// Name, or address for unnamed pixels, then width, height and a number that
+/// separates different contents drawn into one frame.
+type HeldKey = (u64, usize, u32, u32, u32);
 fn pixel_count(w: u32, h: u32) -> Option<usize> {
     if w == 0 || h == 0 || w > 16384 || h > 16384 {
         return None;
@@ -185,7 +203,27 @@ pub struct Quad {
     flags: u32,
     order: u32,
 }
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    // SAFETY: both slices hold the given number of bytes.
+    a.len() == b.len() && unsafe { engine_same(a.as_ptr(), b.as_ptr(), a.len()) }
+}
+// platform/web/renderer.js reads these offsets.
+#[cfg(target_family = "wasm")]
+const _: () = {
+    use core::mem::offset_of;
+    assert!(size_of::<Quad>() == 88);
+    assert!(offset_of!(Quad, key) == 8);
+    assert!(offset_of!(Quad, revision) == 16);
+    assert!(offset_of!(Quad, pitch) == 20);
+    assert!(offset_of!(Quad, height) == 24);
+    assert!(offset_of!(Quad, tint) == 28);
+    assert!(offset_of!(Quad, source) == 32);
+    assert!(offset_of!(Quad, dest) == 48);
+    assert!(offset_of!(Quad, clip) == 64);
+    assert!(offset_of!(Quad, flags) == 80);
+};
 unsafe extern "C" {
+    fn engine_same(a: *const u8, b: *const u8, length: usize) -> bool;
     fn engine_draw(dst: *mut u32, width: u32, height: u32, cmds: *const Quad, count: usize);
 }
 
@@ -216,6 +254,8 @@ pub struct Canvas {
     scratch: Vec<Quad>,
     deferred: bool,
     held: BTreeMap<HeldKey, Held>,
+    /// Counts paints, to look at each image once per call.
+    paints: u64,
     /// Counts clears, to drop copies that are no longer drawn.
     generation: u64,
     /// Identity of this canvas's own pixels as a texture.
@@ -246,6 +286,7 @@ impl Canvas {
             scratch: Vec::new(),
             deferred: false,
             held: BTreeMap::new(),
+            paints: 0,
             generation: 0,
             key: texture_key(),
             revision: 0,
@@ -291,6 +332,7 @@ impl Canvas {
     /// Point new commands at copies this canvas owns, so that nothing borrowed
     /// outlives [`Self::paint`].
     fn hold(&mut self, first: usize) {
+        self.paints += 1;
         for quad in &mut self.scratch[first..] {
             if quad.pixels.is_null() || quad.flags & RETAINED != 0 {
                 continue;
@@ -300,25 +342,60 @@ impl Canvas {
             } else {
                 0
             };
-            let key = (quad.key, address, quad.pitch, quad.height);
             let length = quad.pitch as usize * quad.height as usize * 4;
-            let image = self.held.entry(key).or_insert_with(|| Held {
-                pixels: alloc::vec![0; length].into_boxed_slice(),
-                revision: quad.revision.wrapping_sub(1),
-                used: u64::MAX,
-            });
-            // Unnamed pixels may have changed since the last frame.
-            let stale =
-                image.revision != quad.revision || (quad.key == 0 && image.used != self.generation);
-            if stale {
-                // SAFETY: the texture is borrowed for the whole of paint and
-                // Texture::new checked that it holds pitch x height pixels.
-                let source = unsafe { core::slice::from_raw_parts(quad.pixels, length) };
-                image.pixels.copy_from_slice(source);
-                image.revision = quad.revision;
-            }
+            // SAFETY: the texture is borrowed for the whole of paint and
+            // Texture::new checked that it holds pitch x height pixels.
+            let source = unsafe { core::slice::from_raw_parts(quad.pixels, length) };
+            let mut slot = 0;
+            let image = loop {
+                let place = (quad.key, address, quad.pitch, quad.height, slot);
+                let image = match self.held.entry(place) {
+                    Entry::Vacant(empty) => empty.insert(Held {
+                        pixels: source.into(),
+                        // The high bit keeps these apart from names a game
+                        // makes itself, such as addresses.
+                        key: if quad.key != 0 && slot == 0 {
+                            quad.key
+                        } else {
+                            1 << 63 | texture_key()
+                        },
+                        revision: quad.revision,
+                        used: self.generation,
+                        paint: self.paints,
+                    }),
+                    Entry::Occupied(found) => {
+                        let image = found.into_mut();
+                        // A name vouches for its revision. Unnamed pixels may
+                        // have changed since they were last looked at, but not
+                        // during this paint.
+                        let same = match (quad.key, image.paint == self.paints) {
+                            (0, true) => true,
+                            (0, false) => same_bytes(&image.pixels, source),
+                            _ => image.revision == quad.revision,
+                        };
+                        if !same {
+                            // Earlier commands of this frame still read the copy.
+                            if image.used == self.generation {
+                                slot += 1;
+                                continue;
+                            }
+                            image.pixels.copy_from_slice(source);
+                            image.revision = if quad.key == 0 {
+                                image.revision.wrapping_add(1)
+                            } else {
+                                quad.revision
+                            };
+                        }
+                        image
+                    }
+                };
+                break image;
+            };
             image.used = self.generation;
+            image.paint = self.paints;
             quad.pixels = image.pixels.as_ptr();
+            quad.key = image.key;
+            quad.revision = image.revision;
         }
     }
     /// The commands since the last clear, when deferred.
@@ -692,6 +769,59 @@ mod tests {
         immediate.paint(|d| d.fill(0, 0, 1, 1, WHITE));
         deferred.rasterize();
         assert_eq!(deferred.pixels(), immediate.pixels());
+    }
+    #[test]
+    fn unnamed_pixels_keep_their_name_until_they_change() {
+        let mut canvas = Canvas::new(4, 4).unwrap();
+        canvas.set_deferred(true);
+        let mut bytes = [255u8; 400];
+        let mut frame = |bytes: &[u8]| {
+            canvas.clear(0);
+            let tex = Texture::new(10, 10, bytes).unwrap();
+            canvas.paint(|d| d.image(tex, Rect::new(0, 0, 4, 4)));
+            let quad = canvas.quads().unwrap()[0];
+            (quad.key, quad.revision)
+        };
+        let first = frame(&bytes);
+        assert_ne!(first.0, 0);
+        assert_eq!(frame(&bytes), first);
+        // Any single byte counts, also in the last partial block.
+        for at in [0, 399] {
+            let before = frame(&bytes);
+            bytes[at] ^= 1;
+            let after = frame(&bytes);
+            assert_eq!(after.0, before.0);
+            assert_ne!(after.1, before.1);
+        }
+    }
+    #[test]
+    fn pixels_changed_between_paints_of_one_frame_keep_both_copies() {
+        let draw = |canvas: &mut Canvas| {
+            let mut bytes = [255u8, 0, 0, 255];
+            canvas.clear(0);
+            canvas.paint(|d| d.image(Texture::new(1, 1, &bytes).unwrap(), Rect::new(0, 0, 1, 1)));
+            bytes = [0, 255, 0, 255];
+            canvas.paint(|d| d.image(Texture::new(1, 1, &bytes).unwrap(), Rect::new(1, 0, 1, 1)));
+        };
+        let mut immediate = Canvas::new(2, 1).unwrap();
+        draw(&mut immediate);
+        let mut deferred = Canvas::new(2, 1).unwrap();
+        deferred.set_deferred(true);
+        for _ in 0..3 {
+            draw(&mut deferred);
+            deferred.rasterize();
+            assert_eq!(deferred.pixels(), immediate.pixels());
+        }
+    }
+    #[test]
+    fn fixed_pixels_are_not_copied() {
+        static PIXELS: [u8; 4] = [255; 4];
+        let mut canvas = Canvas::new(1, 1).unwrap();
+        canvas.set_deferred(true);
+        let tex = Texture::fixed(1, 1, &PIXELS).unwrap();
+        canvas.paint(|d| d.image(tex, Rect::new(0, 0, 1, 1)));
+        let quad = canvas.quads().unwrap()[0];
+        assert_eq!((quad.pixels, quad.key != 0), (PIXELS.as_ptr(), true));
     }
     #[test]
     fn mixed_script_metrics_match_canvas_bounds() {

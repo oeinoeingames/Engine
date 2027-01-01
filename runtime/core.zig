@@ -262,14 +262,24 @@ fn fill(row: []u32, color: u32) void {
 
 const UNIFORM_LIMIT = 4096; // texels worth scanning before a filtered blit
 
-// The single texel value of a small source rectangle, or null.
+// Whether every channel of two texels is at most one step apart.
+fn close(a: u32, b: u32) bool {
+    inline for (.{ 0, 8, 16, 24 }) |shift| {
+        if (@max(channel(a, shift), channel(b, shift)) - @min(channel(a, shift), channel(b, shift)) > 1) return false;
+    }
+    return true;
+}
+
+// The single texel value of a small source rectangle, or null. Texels one step
+// from the first count as the same: art exported with a stray alpha of 254 is
+// then filled, at most one step from what filtering it would give.
 fn uniform(src: [*]align(1) const u32, pitch: u32, r: Rect) ?u32 {
     if (@as(i64, r.w) * r.h > UNIFORM_LIMIT or r.w <= 0 or r.h <= 0) return null;
     var y: usize = @intCast(r.y);
     const first = src[y * pitch + @as(usize, @intCast(r.x))];
     while (y < r.y + r.h) : (y += 1) {
         for (src[y * pitch + @as(usize, @intCast(r.x)) ..][0..@intCast(r.w)]) |pixel| {
-            if (pixel != first) return null;
+            if (pixel != first and !close(pixel, first)) return null;
         }
     }
     return first;
@@ -414,6 +424,24 @@ export fn engine_draw(dst: [*]u32, width: u32, height: u32, commands: [*]const C
     }
 }
 
+// Whether two buffers hold the same bytes. A deferred canvas asks this about
+// every unnamed image each frame, so it compares 64 bytes per step.
+export fn engine_same(a: [*]const u8, b: [*]const u8, length: usize) bool {
+    const Block = @Vector(16, u8);
+    var i: usize = 0;
+    while (i + 64 <= length) : (i += 64) {
+        var differ: Block = @splat(0);
+        inline for (0..4) |n| {
+            differ |= @as(Block, a[i + 16 * n ..][0..16].*) ^ @as(Block, b[i + 16 * n ..][0..16].*);
+        }
+        if (@reduce(.Or, differ) != 0) return false;
+    }
+    while (i < length) : (i += 1) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
 // Reserve a chunk of a caller-owned buffer; failure leaves cursor unchanged.
 export fn engine_reserve(base: usize, capacity: usize, used: *usize, size: usize, alignment: usize) usize {
     const fail = std.math.maxInt(usize);
@@ -428,6 +456,24 @@ export fn engine_reserve(base: usize, capacity: usize, used: *usize, size: usize
 test "straight alpha" {
     try std.testing.expectEqual(@as(u32, 0xc05500aa), over(0x800000ff, 0x80ff0000));
     try std.testing.expectEqual(@as(u32, 0xff000080), over(0x800000ff, 0xff000000));
+}
+test "nearly flat sources count as uniform" {
+    const whole: Rect = .{ .x = 0, .y = 0, .w = 3, .h = 1 };
+    const flat = [_]u32{ 0xff000000, 0xfe000000, 0xff010101 };
+    try std.testing.expectEqual(@as(?u32, 0xff000000), uniform(&flat, 3, whole));
+    const not_flat = [_]u32{ 0xff000000, 0xfd000000, 0xff000000 };
+    try std.testing.expectEqual(@as(?u32, null), uniform(&not_flat, 3, whole));
+}
+test "byte comparison covers every position" {
+    var a: [200]u8 = @splat(7);
+    var b = a;
+    for ([_]usize{ 0, 63, 64, 191, 192, 199 }) |at| {
+        try std.testing.expect(engine_same(&a, &b, a.len));
+        b[at] = 8;
+        try std.testing.expect(!engine_same(&a, &b, a.len));
+        b[at] = 7;
+    }
+    try std.testing.expect(engine_same(&a, &b, 0));
 }
 test "pixel groups match single pixels" {
     var random = std.Random.DefaultPrng.init(7);

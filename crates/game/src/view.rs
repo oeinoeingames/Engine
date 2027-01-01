@@ -102,8 +102,8 @@ impl<'a> View<'a> {
     ) -> Self {
         let budget = Budget::new(limit);
         let mut frame = Canvas::scaled(W as u32, H as u32, 2).unwrap();
-        // The Switch and macOS hosts draw the commands on the GPU.
-        frame.set_deferred(engine::host::GPU_QUADS);
+        // Some hosts draw the commands on the GPU.
+        frame.set_deferred(engine::host::gpu_quads());
         Self {
             cache: Cache::new(budget.cache.min(budget.usable().saturating_sub(required))),
             budget,

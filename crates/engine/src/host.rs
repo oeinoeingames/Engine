@@ -2,6 +2,7 @@
 //! Audio runs on a separate callback with no reference to the application.
 use crate::graphics::Texture;
 use core::ffi::CStr;
+use core::sync::atomic::{AtomicBool, Ordering};
 pub const ABI: u32 = 9;
 /// Whether this platform's renderer draws `Picture::effects`. Elsewhere the
 /// list is ignored, so a game that needs the light must draw its own version.
@@ -9,12 +10,18 @@ pub const EFFECTS: bool = cfg!(all(
     feature = "3d",
     any(target_os = "macos", windows, target_os = "none")
 ));
-/// Whether this platform's renderer draws `Picture::quads` on the GPU instead
-/// of a CPU-rasterized overlay. A deferred canvas keeps its draw commands for
-/// such a host (see [`crate::graphics::Canvas::set_deferred`]); elsewhere it
+/// Whether this host draws `Picture::quads` on the GPU instead of a
+/// CPU-rasterized overlay. A deferred canvas keeps its draw commands for such a
+/// host (see [`crate::graphics::Canvas::set_deferred`]); elsewhere it
 /// rasterizes to pixels as before. The Switch (deko3d) and macOS (Metal) hosts
-/// consume the commands; the web and Windows hosts still take the overlay.
-pub const GPU_QUADS: bool = cfg!(any(target_os = "none", target_os = "macos"));
+/// always consume the commands and the Windows host takes the overlay. A web
+/// page says before the game starts whether its browser can draw them.
+pub fn gpu_quads() -> bool {
+    cfg!(any(target_os = "none", target_os = "macos"))
+        || cfg!(target_family = "wasm") && WEB_QUADS.load(Ordering::Relaxed)
+}
+/// Set by `engine_web_gpu_quads` on a web page.
+pub(crate) static WEB_QUADS: AtomicBool = AtomicBool::new(false);
 /// Longest `Picture::effects` a host accepts.
 pub const MAX_EFFECTS: usize = 65536;
 pub const MAX_INPUTS: usize = 64;
@@ -794,6 +801,8 @@ mod native {
             assert!(offset_of!(Frame, environment) == 324);
             assert!(offset_of!(Frame, env_key) == 336);
             assert!(offset_of!(Frame, env_yaw) == 348);
+            assert!(offset_of!(Frame, quads) == 392);
+            assert!(offset_of!(Frame, quad_count) == 396);
             assert!(size_of::<RawOptions>() == 76);
             assert!(offset_of!(RawOptions, debug_view) == 40);
             assert!(offset_of!(RawOptions, exposure_ev) == 48);

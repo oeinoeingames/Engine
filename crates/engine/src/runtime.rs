@@ -445,8 +445,8 @@ impl<G: Game> Application for Runtime<G> {
             scene_ns = t.elapsed_ns();
             if let Some(c) = &mut self.canvas {
                 let t = Timer::start(recording);
-                // The Switch and macOS hosts draw the commands on the GPU.
-                c.set_deferred(crate::host::GPU_QUADS);
+                // Some hosts draw the commands on the GPU.
+                c.set_deferred(crate::host::gpu_quads());
                 self.game.draw(&self.world, self.clock.alpha(), c);
                 ui_ns = t.elapsed_ns();
             }

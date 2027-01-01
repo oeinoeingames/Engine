@@ -32,6 +32,12 @@ pub(crate) fn store_write(name: &CStr, bank: u32, data: &[u8]) -> i32 {
     unsafe { engine_store_write(name.as_ptr(), bank, data.as_ptr(), data.len() as u32) }
 }
 
+/// Called by the page before main when its renderer can draw quads.
+#[no_mangle]
+extern "C" fn engine_web_gpu_quads(enabled: u32) {
+    crate::host::WEB_QUADS.store(enabled != 0, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Called by the page before main. A wasm trap carries no text, so report panics.
 #[no_mangle]
 extern "C" fn engine_web_init() {
