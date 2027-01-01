@@ -6,7 +6,7 @@
 enum {
     ATLAS_SIDE = 2048,
     SMALL_SIDE = 512,        /* images up to this size share the atlas */
-    LARGE_COUNT = 16,        /* images of their own, replaced least-recently-used */
+    LARGE_COUNT = 64,        /* images of their own, replaced least-recently-used */
     TABLE_SIZE = 8192,       /* power of two */
     TABLE_LIMIT = TABLE_SIZE / 2,
     MAX_QUADS = 1 << 20,
@@ -200,7 +200,7 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
 /* 1 done, 0 the atlas filled up, -1 failed. Also copies images and, for large
    textures that changed, records which need mipmaps regenerated. */
 - (int)collect:(const EngineFrame *)frame index:(uint64_t)index slot:(NSUInteger)slot
-      uploaded:(uint64_t *)uploaded regenerate:(uint32_t *)regenerate {
+      uploaded:(uint64_t *)uploaded regenerate:(uint64_t *)regenerate {
     Instance *instances = _instances[slot].contents;
     uint32_t count = 0;
     _batchCount = 0;
@@ -237,7 +237,7 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
                 [texture replaceRegion:MTLRegionMake2D(left, top, quad->pitch, quad->height)
                            mipmapLevel:0 withBytes:quad->pixels bytesPerRow:(size_t)quad->pitch * 4];
                 if (uploaded) *uploaded += (uint64_t)quad->pitch * quad->height * 4;
-                if (image) *regenerate |= 1u << (image - 1);
+                if (image) *regenerate |= 1ull << (image - 1);
             }
             const BOOL mirrorX = quad->flags & 1, mirrorY = quad->flags & 2;
             /* A continuous map for bilinear: walk the source rectangle from one
@@ -298,7 +298,7 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
     }
     if (![self reserveInstances:slot count:frame->quad_count ? frame->quad_count : 1]) return NO;
 
-    uint32_t regenerate = 0;
+    uint64_t regenerate = 0;
     int result = [self collect:frame index:index slot:slot uploaded:uploaded regenerate:&regenerate];
     if (result == 0) {
         /* The atlas filled up. Start fresh and lay everything out again. */
@@ -323,7 +323,7 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
         id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
         if (!command || !blit) return NO;
         for (int i = 0; i < LARGE_COUNT; ++i) {
-            if ((regenerate & (1u << i)) && _large[i].texture.mipmapLevelCount > 1)
+            if ((regenerate & (1ull << i)) && _large[i].texture.mipmapLevelCount > 1)
                 [blit generateMipmapsForTexture:_large[i].texture];
         }
         [blit endEncoding];

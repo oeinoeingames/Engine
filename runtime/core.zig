@@ -1,5 +1,6 @@
 //! Host-agnostic 2D raster and frame allocation primitives. No global state.
 const std = @import("std");
+const builtin = @import("builtin");
 const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
 const Command = extern struct {
     pixels: ?[*]align(1) const u32,
@@ -33,6 +34,14 @@ fn over(fg: u32, bg: u32) u32 {
     const a = fg >> 24;
     if (a == 255 or bg >> 24 == 0) return fg;
     if (a == 0) return bg;
+    if (bg >> 24 == 255) {
+        // Opaque background: the same results as below without a division.
+        var blended: u32 = 0xff000000;
+        inline for (.{ 0, 8, 16 }) |s| {
+            blended |= (((a * channel(fg, s) + (255 - a) * channel(bg, s) + 127) * 0x8081) >> 23) << s;
+        }
+        return blended;
+    }
     const wa = a * 255;
     const wb = (bg >> 24) * (255 - a);
     const total = wa + wb;
@@ -70,6 +79,16 @@ fn overMany(fg: Pixels, bg: Pixels) Pixels {
     const b = bg >> @splat(24);
     if (@reduce(.Or, a) == 0) return @select(u32, b == splat(0), fg, bg);
     if (@reduce(.And, a) == 255 or @reduce(.Or, b) == 0) return fg;
+    if (@reduce(.And, b) == 255) {
+        // Opaque background, the common case: the same results without a division.
+        const keep = splat(255) - a;
+        var blended = splat(0xff000000);
+        inline for (.{ 0, 8, 16 }) |s| {
+            const scaled = (a * channels(fg, s) + keep * channels(bg, s) + splat(127)) * splat(0x8081);
+            blended |= (scaled >> @splat(23)) << @splat(s);
+        }
+        return blended;
+    }
     const wa = a * splat(255);
     const wb = b * (splat(255) - a);
     const total = @max(wa + wb, splat(1));
@@ -128,6 +147,8 @@ fn texel(i: i64, offset: i32, size: i32, src: i32, len: i32, flip: bool) usize {
 const MAX_TAPS = 8;
 const Mode = enum { nearest, bilinear, box };
 const Tap = struct { index: i64, weight: f32 };
+const CACHED_COLUMNS = 512; // wider filtered blits compute taps per pixel
+const ColumnTaps = struct { count: usize, taps: [MAX_TAPS]Tap };
 
 fn clampI(v: i64, lo: i64, hi: i64) i64 {
     return @max(lo, @min(v, hi));
@@ -184,32 +205,74 @@ fn axisTaps(mode: Mode, out_off: i64, ssize: i32, dsize: i32, flip: bool, taps: 
     return n;
 }
 
+// Round a non-negative channel to a byte. Wasm has no round-half-away or NaN-aware
+// min instruction, and the library calls dominated filtered blits in the browser.
+inline fn toByte(v: f32) u32 {
+    if (comptime builtin.cpu.arch.isWasm()) return @intFromFloat(if (v < 254.5) v + 0.5 else 255.0);
+    return @intFromFloat(@round(@min(v, 255.0)));
+}
+
 // Blend the tapped texels with alpha premultiplied, so a transparent texel's
 // colour never bleeds into a scaled edge. Returns straight alpha again.
 fn sampleTaps(src: [*]align(1) const u32, pitch: u32, sx: i32, sy: i32, tx: []const Tap, ty: []const Tap) u32 {
-    var cr: f32 = 0;
-    var cg: f32 = 0;
-    var cb: f32 = 0;
-    var ca: f32 = 0;
+    // Flat areas are common in stretched UI art: identical taps average to themselves.
+    const first = src[@as(usize, @intCast(@as(i64, sy) + ty[0].index)) * pitch + @as(usize, @intCast(@as(i64, sx) + tx[0].index))];
+    const flat = scan: for (ty) |yt| {
+        const base = @as(usize, @intCast(@as(i64, sy) + yt.index)) * pitch;
+        for (tx) |xt| {
+            if (src[base + @as(usize, @intCast(@as(i64, sx) + xt.index))] != first) break :scan false;
+        }
+    } else true;
+    if (flat) return if (first >> 24 == 0) 0 else first;
+    // Lanes: r, g, b, a. One vector operation per tap where SIMD is available.
+    var sum: @Vector(4, f32) = @splat(0);
     for (ty) |yt| {
         const base = @as(usize, @intCast(@as(i64, sy) + yt.index)) * pitch;
         for (tx) |xt| {
             const p = src[base + @as(usize, @intCast(@as(i64, sx) + xt.index))];
             const w = xt.weight * yt.weight;
-            const aw = @as(f32, @floatFromInt((p >> 24) & 255)) * w;
-            ca += aw;
-            cr += @as(f32, @floatFromInt(p & 255)) * aw;
-            cg += @as(f32, @floatFromInt((p >> 8) & 255)) * aw;
-            cb += @as(f32, @floatFromInt((p >> 16) & 255)) * aw;
+            // Widen the four bytes at once, then weight (r, g, b, 1) by a * w.
+            const bytes: @Vector(4, u8) = @bitCast(p);
+            const wide: @Vector(4, u32) = bytes;
+            var rgb1: @Vector(4, f32) = @floatFromInt(wide);
+            const aw = rgb1[3] * w;
+            rgb1[3] = 1;
+            sum += rgb1 * @as(@Vector(4, f32), @splat(aw));
         }
     }
+    const ca = sum[3];
     if (ca <= 0.0) return 0;
     const inv = 1.0 / ca;
-    const r: u32 = @intFromFloat(@round(@min(cr * inv, 255.0)));
-    const g: u32 = @intFromFloat(@round(@min(cg * inv, 255.0)));
-    const b: u32 = @intFromFloat(@round(@min(cb * inv, 255.0)));
-    const a: u32 = @intFromFloat(@round(@min(ca, 255.0)));
+    const r = toByte(sum[0] * inv);
+    const g = toByte(sum[1] * inv);
+    const b = toByte(sum[2] * inv);
+    const a = toByte(ca);
     return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+fn fill(row: []u32, color: u32) void {
+    if (color >> 24 == 255) return @memset(row, color);
+    // Blending a fully transparent colour only matters over transparent pixels.
+    var i: usize = 0;
+    while (i + lanes <= row.len) : (i += lanes) {
+        row[i..][0..lanes].* = overMany(splat(color), row[i..][0..lanes].*);
+    }
+    for (row[i..]) |*p| p.* = over(color, p.*);
+}
+
+const UNIFORM_LIMIT = 4096; // texels worth scanning before a filtered blit
+
+// The single texel value of a small source rectangle, or null.
+fn uniform(src: [*]align(1) const u32, pitch: u32, r: Rect) ?u32 {
+    if (@as(i64, r.w) * r.h > UNIFORM_LIMIT or r.w <= 0 or r.h <= 0) return null;
+    var y: usize = @intCast(r.y);
+    const first = src[y * pitch + @as(usize, @intCast(r.x))];
+    while (y < r.y + r.h) : (y += 1) {
+        for (src[y * pitch + @as(usize, @intCast(r.x)) ..][0..@intCast(r.w)]) |pixel| {
+            if (pixel != first) return null;
+        }
+    }
+    return first;
 }
 
 // Rust checks image lengths, bounds and lifetimes once when adding draw calls.
@@ -228,21 +291,42 @@ export fn engine_draw(dst: [*]u32, width: u32, height: u32, commands: [*]const C
         const flip_y = cmd.flags & 2 != 0;
         const mode_x = if (cmd.pixels != null) pickMode(s.w, d.w) else Mode.nearest;
         const mode_y = if (cmd.pixels != null) pickMode(s.h, d.h) else Mode.nearest;
-        const filtered = cmd.pixels != null and (mode_x != .nearest or mode_y != .nearest);
+        var filtered = cmd.pixels != null and (mode_x != .nearest or mode_y != .nearest);
+        // A small single-colour source stretched over a large area is just a fill.
+        var solid: ?u32 = null;
+        if (filtered) {
+            if (uniform(cmd.pixels.?, cmd.pitch, s)) |pixel| {
+                solid = if (pixel >> 24 == 0) 0 else tint(pixel, cmd.tint);
+                filtered = false;
+            }
+        }
+        // Column taps are the same for every row, so compute them once per command.
+        var cached: [CACHED_COLUMNS]ColumnTaps = undefined;
+        const columns_cached = filtered and x1 - x0 <= CACHED_COLUMNS;
+        if (columns_cached) {
+            for (cached[0..@intCast(x1 - x0)], 0..) |*column, i| {
+                column.count = axisTaps(mode_x, x0 + @as(i64, @intCast(i)) - d.x, s.w, d.w, flip_x, &column.taps);
+            }
+        }
         var y = y0;
         while (y < y1) : (y += 1) {
             const begin = @as(usize, @intCast(y)) * width + @as(usize, @intCast(x0));
             const row = dst[begin..][0..@intCast(x1 - x0)];
-            if (filtered) {
+            if (solid) |color| {
+                fill(row, color);
+            } else if (filtered) {
                 const src = cmd.pixels.?;
                 var ty: [MAX_TAPS]Tap = undefined;
                 const ny = axisTaps(mode_y, y - @as(i64, d.y), s.h, d.h, flip_y, &ty);
                 var x = x0;
                 var ri: usize = 0;
                 while (x < x1) : (x += 1) {
-                    var tx: [MAX_TAPS]Tap = undefined;
-                    const nx = axisTaps(mode_x, x - @as(i64, d.x), s.w, d.w, flip_x, &tx);
-                    const sampled = sampleTaps(src, cmd.pitch, s.x, s.y, tx[0..nx], ty[0..ny]);
+                    var fresh: ColumnTaps = undefined;
+                    const column = if (columns_cached) &cached[ri] else blk: {
+                        fresh.count = axisTaps(mode_x, x - @as(i64, d.x), s.w, d.w, flip_x, &fresh.taps);
+                        break :blk &fresh;
+                    };
+                    const sampled = sampleTaps(src, cmd.pitch, s.x, s.y, column.taps[0..column.count], ty[0..ny]);
                     row[ri] = over(tint(sampled, cmd.tint), row[ri]);
                     ri += 1;
                 }
@@ -270,14 +354,8 @@ export fn engine_draw(dst: [*]u32, width: u32, height: u32, commands: [*]const C
                     }
                     for (row[i..]) |*p| p.* = over(tint(src[base + columns.next()], cmd.tint), p.*);
                 }
-            } else if (cmd.tint >> 24 == 255) {
-                @memset(row, cmd.tint);
             } else {
-                var i: usize = 0;
-                while (i + lanes <= row.len) : (i += lanes) {
-                    row[i..][0..lanes].* = overMany(splat(cmd.tint), row[i..][0..lanes].*);
-                }
-                for (row[i..]) |*p| p.* = over(cmd.tint, p.*);
+                fill(row, cmd.tint);
             }
         }
     }

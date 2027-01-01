@@ -224,6 +224,9 @@ impl<G: Game, F: Fn(&Runtime<G>) -> Value> Application for Driver<'_, G, F> {
     fn set_presenting(&mut self, present: bool) {
         self.app.set_presenting(present);
     }
+    fn render_resolution(&self) -> Option<(u32, u32)> {
+        self.app.render_resolution()
+    }
     fn update(&mut self, now: u64, _native: &[Input]) -> Flow {
         self.tick = ns_to_samples(now) / SAMPLES_PER_TICK;
         let first = self.next_event;

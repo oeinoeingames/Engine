@@ -1061,9 +1061,14 @@ mod native {
         let result = unsafe { engine_host_run(&app, &raw, &mut stats) };
         #[cfg(target_os = "macos")]
         let result = {
+            let mut raw = raw;
             let (width, height) = if raw.offscreen == 0 {
                 resolution.unwrap_or_default()
             } else {
+                if let Some((w, h)) = resolution {
+                    raw.width = w;
+                    raw.height = h;
+                }
                 (0, 0)
             };
             // SAFETY: two disjoint, uniquely borrowed contexts remain alive across all callbacks.
