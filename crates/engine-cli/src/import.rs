@@ -1,8 +1,9 @@
-//! Host-only asset conversion. The game binary never decodes PNG, glTF or WAV.
+//! Host-only asset conversion. The game binary never decodes PNG, WebP, glTF or WAV.
 use anyhow::{bail, ensure, Context, Result};
+use image::{codecs::webp::WebPDecoder, DynamicImage, ImageDecoder};
 use std::{
     fs,
-    io::{BufReader, BufWriter},
+    io::{BufReader, BufWriter, Read},
     path::{Path, PathBuf},
 };
 
@@ -27,7 +28,30 @@ pub fn asset_path(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
-pub fn read_png(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+/// Reads a 2D source image as RGBA8. The format comes from the file contents.
+pub fn read_image(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    let mut magic = Vec::with_capacity(12);
+    fs::File::open(path)?.take(12).read_to_end(&mut magic)?;
+    if magic.starts_with(b"RIFF") && magic.get(8..) == Some(b"WEBP".as_slice()) {
+        read_webp(path)
+    } else {
+        read_png(path)
+    }
+}
+
+fn read_webp(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    let decoder = WebPDecoder::new(BufReader::new(fs::File::open(path)?))?;
+    ensure!(!decoder.has_animation(), "animated WebP is not supported");
+    let (width, height) = decoder.dimensions();
+    ensure!(
+        width <= 8192 && height <= 8192,
+        "WebP dimensions exceed 8192"
+    );
+    let rgba = DynamicImage::from_decoder(decoder)?.into_rgba8();
+    Ok((width, height, rgba.into_raw()))
+}
+
+fn read_png(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(BufReader::new(fs::File::open(path)?));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info()?;
@@ -200,5 +224,22 @@ mod tests {
         let (_, _, n) = surface_mip(2, 1, &[255, 128, 128, 0, 128, 255, 128, 255], true);
         assert_eq!(n[3], 128);
         assert!((217..=218).contains(&n[0]) && n[0] == n[1]);
+    }
+
+    #[test]
+    fn webp_and_png_decode_to_the_same_rgba() {
+        let dir = tempfile::tempdir().unwrap();
+        let rgba = [10, 20, 30, 255, 40, 50, 60, 128];
+        let mut webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .encode(&rgba, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        // The extension is deliberately wrong: the contents decide the format.
+        let (a, b) = (dir.path().join("a.png"), dir.path().join("b.png"));
+        fs::write(&a, webp).unwrap();
+        write_png(&b, 2, 1, &rgba).unwrap();
+        let expected = (2, 1, rgba.to_vec());
+        assert_eq!(read_image(&a).unwrap(), expected);
+        assert_eq!(read_image(&b).unwrap(), expected);
     }
 }

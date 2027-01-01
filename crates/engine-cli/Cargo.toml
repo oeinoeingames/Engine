@@ -10,7 +10,7 @@ path = "src/main.rs"
 [features]
 spatial = ["engine/spatial", "game/spatial"]
 default = ["spatial", "3d", "host"]
-3d = ["engine/3d", "game/3d", "dep:image","dep:gltf","dep:half"]
+3d = ["engine/3d", "game/3d", "image/jpeg","image/hdr","image/exr","image/tga","image/bmp","dep:gltf","dep:half"]
 host = ["engine/host", "game/host"]
 
 [dependencies]
@@ -29,5 +29,5 @@ hound = "3.5"
 
 tempfile = "3"
 jpeg-encoder = "0.6"
-image = { optional=true,version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr", "tga", "bmp", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 half = {optional=true,version="2.7"}

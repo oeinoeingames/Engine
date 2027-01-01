@@ -282,7 +282,7 @@ pub fn compile(dir: &Path, overrides: &Overrides, switch: bool) -> Result<Vec<u8
     let mut levels = Vec::new();
     if let Some(path) = p.assets.background {
         let (mut w, mut h, mut bytes) =
-            import::read_png(&import::asset_path(&root, &path)?).context("background PNG")?;
+            import::read_image(&import::asset_path(&root, &path)?).context("background image")?;
         if switch {
             while w > 1280 || h > 720 {
                 (w, h, bytes) = import::mip(w, h, &bytes);
@@ -307,26 +307,26 @@ pub fn compile(dir: &Path, overrides: &Overrides, switch: bool) -> Result<Vec<u8
     }
     let mut surfaces = Vec::new();
     if p.assets.albedo.is_some() || p.assets.normal.is_some() {
-        let png = |path: &Path| import::read_png(&import::asset_path(&root, path)?);
+        let png = |path: &Path| import::read_image(&import::asset_path(&root, path)?);
         let color = p
             .assets
             .albedo
             .as_deref()
             .map(png)
             .transpose()
-            .context("albedo PNG")?;
+            .context("albedo image")?;
         let normal = p
             .assets
             .normal
             .as_deref()
             .map(png)
             .transpose()
-            .context("normal PNG")?;
+            .context("normal image")?;
         let &(mut w, mut h, _) = color.as_ref().or(normal.as_ref()).unwrap();
         if let Some((nw, nh, _)) = &normal {
             ensure!(
                 (w, h) == (*nw, *nh),
-                "albedo and normal PNG dimensions must match"
+                "albedo and normal image dimensions must match"
             );
         }
         let mut color = color.map_or_else(|| vec![255; w as usize * h as usize * 4], |v| v.2);

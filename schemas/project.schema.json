@@ -60,7 +60,7 @@
       "properties": {
         "background": {
           "$ref": "#/$defs/path",
-          "description": "2D PNG"
+          "description": "2D PNG or WebP"
         },
         "music": {
           "$ref": "#/$defs/path",
@@ -72,15 +72,15 @@
         },
         "albedo": {
           "$ref": "#/$defs/path",
-          "description": "RGBA PNG with sRGB color and linear roughness"
+          "description": "RGBA PNG or WebP with sRGB color and linear roughness"
         },
         "normal": {
           "$ref": "#/$defs/path",
-          "description": "RGBA PNG with tangent-space normal and metallic factor"
+          "description": "RGBA PNG or WebP with tangent-space normal and metallic factor"
         },
         "environment": {
           "$ref": "#/$defs/path",
-          "description": "2:1 equirectangular HDR, EXR, PNG or JPEG lighting environment"
+          "description": "2:1 equirectangular HDR, EXR, PNG, JPEG or WebP lighting environment"
         },
         "environment_intensity": {
           "type": "number",
