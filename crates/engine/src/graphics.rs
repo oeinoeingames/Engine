@@ -470,6 +470,7 @@ impl Canvas {
         let first = self.scratch.len();
         let mut list = DrawList {
             glyphs: &mut self.glyphs,
+            offset: (0, 0),
             commands: &mut self.scratch,
             density: self.density,
             clip: Rect::new(
@@ -512,6 +513,7 @@ pub struct DrawList<'a, 'tex> {
     glyphs: &'a mut font::Cache,
     commands: &'a mut Vec<Quad>,
     clip: Rect,
+    offset: (i32, i32), // see [`DrawList::translated`]
     layer: u8,
     unsorted: bool,
     _textures: PhantomData<&'tex [u8]>,
@@ -528,9 +530,25 @@ impl<'tex> DrawList<'_, 'tex> {
     pub fn layer(&mut self, layer: u8) {
         self.layer = layer;
     }
+    /// Draw everything in `f` moved by `(dx, dy)` logical units, including
+    /// clips set inside `f`. A clip set outside stays where it is. Nests.
+    pub fn translated(&mut self, dx: i32, dy: i32, f: impl FnOnce(&mut Self)) {
+        let old = self.offset;
+        self.offset = (old.0.saturating_add(dx), old.1.saturating_add(dy));
+        f(self);
+        self.offset = old;
+    }
+    fn moved(&self, r: Rect) -> Rect {
+        Rect::new(
+            r.x.saturating_add(self.offset.0),
+            r.y.saturating_add(self.offset.1),
+            r.w,
+            r.h,
+        )
+    }
     pub fn clipped(&mut self, clip: Rect, f: impl FnOnce(&mut Self)) {
         let old = self.clip;
-        self.clip = old.intersection(clip);
+        self.clip = old.intersection(self.moved(clip));
         if self.clip.valid() {
             f(self);
         }
@@ -542,6 +560,14 @@ impl<'tex> DrawList<'_, 'tex> {
     }
     // Glyph destinations are already physical. Clips are always logical.
     fn add_physical(&mut self, mut cmd: Quad) {
+        cmd.dest.x = cmd
+            .dest
+            .x
+            .saturating_add(self.offset.0.saturating_mul(self.density));
+        cmd.dest.y = cmd
+            .dest
+            .y
+            .saturating_add(self.offset.1.saturating_mul(self.density));
         cmd.clip = self.clip.scaled(self.density);
         if cmd.tint >> 24 == 0 || !cmd.clip.intersection(cmd.dest).valid() {
             return;
@@ -660,12 +686,12 @@ impl<'tex> DrawList<'_, 'tex> {
             }
             if self
                 .clip
-                .intersection(Rect::new(
+                .intersection(self.moved(Rect::new(
                     px.saturating_sub(size * 3),
                     py.saturating_sub(size * 3),
                     size * 18,
                     size * 16,
-                ))
+                )))
                 .valid()
             {
                 if let Some(mask) = self.glyphs.get(&face, ch, raster) {
