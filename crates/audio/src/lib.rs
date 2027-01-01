@@ -391,3 +391,102 @@ extern "C" {
     fn engine_audio_underruns(state: *mut c_void) -> u64;
     fn engine_audio_mix(state: *mut c_void, pcm: *mut f32, frames: usize, playback_ns: u64);
 }
+
+/// Entry points for the browser host, which mixes in an AudioWorklet through a second
+/// instance of the module. `state` is the mixer state of `EngineApp::audio`, or a copy
+/// of it in the worklet's memory. platform/web/host.js is the only caller.
+#[cfg(target_family = "wasm")]
+mod web {
+    use super::*;
+
+    unsafe extern "C" {
+        fn engine_audio_link_cursors(state: *const c_void, out: *mut u32);
+        fn engine_audio_link_commands(state: *const c_void, from: u32, out: *mut u8) -> u32;
+        fn engine_audio_link_music(state: *const c_void, from: u32, out: *mut u8) -> u32;
+        fn engine_audio_link_push(
+            state: *mut c_void,
+            commands: *const u8,
+            command_count: u32,
+            frames: *const u8,
+            frame_count: u32,
+        );
+        fn engine_audio_link_status(state: *const c_void, out: *mut u8);
+        fn engine_audio_link_accept(state: *mut c_void, status: *const u8);
+        fn engine_audio_link_clip(state: *const c_void, id: u32, out: *mut usize) -> u32;
+        fn engine_audio_link_set_clip(state: *mut c_void, id: u32, pcm: *const f32);
+    }
+
+    // `EngineApp::audio` points at the `AudioRenderer`, which the host only sees as
+    // a pointer, so it asks for the mixer state behind it.
+    unsafe fn state(renderer: *const AudioRenderer) -> *mut c_void {
+        unsafe { &*renderer }.0.state.as_ptr()
+    }
+
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_state(renderer: *const AudioRenderer) -> *mut c_void {
+        unsafe { state(renderer) }
+    }
+    #[no_mangle]
+    extern "C" fn engine_web_audio_size() -> usize {
+        unsafe { engine_audio_size() }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_mix(
+        state: *mut c_void,
+        pcm: *mut f32,
+        frames: usize,
+        playback_ns: u64,
+    ) {
+        unsafe { engine_audio_mix(state, pcm, frames, playback_ns) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_cursors(state: *const c_void, out: *mut u32) {
+        unsafe { engine_audio_link_cursors(state, out) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_commands(
+        state: *const c_void,
+        from: u32,
+        out: *mut u8,
+    ) -> u32 {
+        unsafe { engine_audio_link_commands(state, from, out) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_music(
+        state: *const c_void,
+        from: u32,
+        out: *mut u8,
+    ) -> u32 {
+        unsafe { engine_audio_link_music(state, from, out) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_push(
+        state: *mut c_void,
+        commands: *const u8,
+        command_count: u32,
+        frames: *const u8,
+        frame_count: u32,
+    ) {
+        unsafe { engine_audio_link_push(state, commands, command_count, frames, frame_count) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_status(state: *const c_void, out: *mut u8) {
+        unsafe { engine_audio_link_status(state, out) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_accept(state: *mut c_void, status: *const u8) {
+        unsafe { engine_audio_link_accept(state, status) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_clip(
+        state: *const c_void,
+        id: u32,
+        out: *mut usize,
+    ) -> u32 {
+        unsafe { engine_audio_link_clip(state, id, out) }
+    }
+    #[no_mangle]
+    unsafe extern "C" fn engine_web_audio_set_clip(state: *mut c_void, id: u32, pcm: *const f32) {
+        unsafe { engine_audio_link_set_clip(state, id, pcm) }
+    }
+}

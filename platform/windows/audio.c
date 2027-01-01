@@ -24,6 +24,13 @@ static const IID device_enumerator_iid = {
 static const IID client_iid = {
     0x1cb9ad4c, 0xdbfa, 0x4c32, {0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}
 };
+static const IID client3_iid = {
+    0x7ed4ee07, 0x8e67, 0x4cd4, {0x8c, 0x1a, 0x2b, 0x7a, 0x59, 0x87, 0xad, 0x42}
+};
+// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, for the shared mix format.
+static const GUID float_subtype = {
+    0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
 static const IID render_client_iid = {
     0xf294acfc, 0x3146, 0x4483, {0xa7, 0xbf, 0xad, 0xdc, 0xa7, 0xc2, 0x60, 0xe2}
 };
@@ -39,6 +46,8 @@ struct WindowsAudio {
     volatile LONG status; /* HRESULT; also published to the host after startup */
     uint64_t frames, underruns; /* Read by the host after joining. */
     uint64_t next_playback_ns; /* Worker-owned across endpoint replacements. */
+    /* Worker-owned: frames of the current stream. target is how full it is kept. */
+    uint32_t period, target, capacity;
 };
 
 typedef struct PlaybackClock {
@@ -89,10 +98,17 @@ static HRESULT render_audio(WindowsAudio *audio, IAudioClient *client, IAudioRen
     HRESULT hr = IAudioClient_GetCurrentPadding(client, &padding);
     if (FAILED(hr)) return hr;
     if (padding > capacity) return E_UNEXPECTED;
-    UINT32 frames = capacity - padding;
-    if (!frames) return S_OK;
-
+    // Every queued frame delays new sound, so keep only what the engine needs
+    // between wakes. An empty queue means that was too little: keep a bit more.
+    uint64_t underruns = audio->underruns;
     uint64_t playback = playback_time(audio, clock, padding);
+    if (!padding && audio->target >= 2 * audio->period) {
+        if (audio->underruns == underruns) ++audio->underruns;
+        uint32_t more = audio->target + audio->period / 2;
+        audio->target = more < capacity ? more : capacity;
+    }
+    if (padding >= audio->target) return S_OK;
+    UINT32 frames = audio->target - padding;
     BYTE *data;
     hr = IAudioRenderClient_GetBuffer(render, frames, &data);
     if (FAILED(hr)) return hr;
@@ -138,6 +154,55 @@ static HRESULT render_without_device(WindowsAudio *audio) {
     }
 }
 
+// Shared mode at the smallest period the driver offers (Windows 10). It takes only
+// the engine's own format, so a device mixing in another one uses the old path.
+static HRESULT open_low_latency(IMMDevice *device, IAudioClient **client, uint32_t *period) {
+    IAudioClient3 *client3 = NULL;
+    WAVEFORMATEX *mix = NULL;
+    HRESULT hr = IMMDevice_Activate(device, &client3_iid, CLSCTX_INPROC_SERVER, NULL, (void **)&client3);
+    if (FAILED(hr)) return hr;
+    hr = IAudioClient3_GetMixFormat(client3, &mix);
+    if (SUCCEEDED(hr)) {
+        const WAVEFORMATEXTENSIBLE *wide = (const WAVEFORMATEXTENSIBLE *)mix;
+        int floating = mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT
+            || (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22
+                && IsEqualGUID(&wide->SubFormat, &float_subtype));
+        if (!floating || mix->nChannels != 2 || mix->wBitsPerSample != 32
+            || mix->nSamplesPerSec != ENGINE_SAMPLE_RATE) hr = AUDCLNT_E_UNSUPPORTED_FORMAT;
+    }
+    UINT32 usual, step, least, most;
+    if (SUCCEEDED(hr))
+        hr = IAudioClient3_GetSharedModeEnginePeriod(client3, mix, &usual, &step, &least, &most);
+    if (SUCCEEDED(hr))
+        hr = IAudioClient3_InitializeSharedAudioStream(client3, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                                       least, mix, NULL);
+    CoTaskMemFree(mix);
+    if (FAILED(hr)) {
+        IAudioClient3_Release(client3);
+        return hr;
+    }
+    *client = (IAudioClient *)client3;
+    *period = least;
+    return S_OK;
+}
+
+static HRESULT open_shared(IMMDevice *device, IAudioClient **client, uint32_t *period) {
+    HRESULT hr = IMMDevice_Activate(device, &client_iid, CLSCTX_INPROC_SERVER, NULL, (void **)client);
+    if (FAILED(hr)) return hr;
+    WAVEFORMATEX format = {
+        WAVE_FORMAT_IEEE_FLOAT, 2, ENGINE_SAMPLE_RATE, ENGINE_SAMPLE_RATE * 8, 8, 32, 0
+    };
+    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    hr = IAudioClient_Initialize(*client, AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format, NULL);
+    if (FAILED(hr)) return hr;
+    REFERENCE_TIME time;
+    *period = 0; // unknown: keep the whole buffer full
+    if (SUCCEEDED(IAudioClient_GetDevicePeriod(*client, &time, NULL)) && time > 0)
+        *period = (uint32_t)(((uint64_t)time * ENGINE_SAMPLE_RATE + 9999999) / 10000000);
+    return S_OK;
+}
+
 static HRESULT run_device(WindowsAudio *audio) {
     IMMDeviceEnumerator *enumerator = NULL;
     IMMDevice *device = NULL;
@@ -152,16 +217,11 @@ static HRESULT run_device(WindowsAudio *audio) {
     if (FAILED(hr)) goto done;
     hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device);
     if (FAILED(hr)) goto done;
-    hr = IMMDevice_Activate(device, &client_iid, CLSCTX_INPROC_SERVER, NULL, (void **)&client);
-    if (FAILED(hr)) goto done;
-
-    WAVEFORMATEX format = {
-        WAVE_FORMAT_IEEE_FLOAT, 2, ENGINE_SAMPLE_RATE, ENGINE_SAMPLE_RATE * 8, 8, 32, 0
-    };
-    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format, NULL);
-    if (FAILED(hr)) goto done;
+    uint32_t period = 0;
+    if (FAILED(open_low_latency(device, &client, &period))) {
+        hr = open_shared(device, &client, &period);
+        if (FAILED(hr)) goto done;
+    }
     hr = IAudioClient_SetEventHandle(client, audio->render_event);
     if (FAILED(hr)) goto done;
     UINT32 capacity;
@@ -176,20 +236,20 @@ static HRESULT run_device(WindowsAudio *audio) {
         IAudioClock_Release(clock.device);
         clock.device = NULL;
     }
-    REFERENCE_TIME period;
-    clock.period_ns = frames_ns(capacity);
-    if (SUCCEEDED(IAudioClient_GetDevicePeriod(client, &period, NULL)) && period > 0) {
-        clock.period_ns = (uint64_t)period * 100;
-    }
+    if (!period || period > capacity) period = capacity;
+    clock.period_ns = frames_ns(period);
+    audio->period = period;
+    audio->capacity = capacity;
+    audio->target = 2 * period < capacity ? 2 * period : capacity;
 
     // Prime the device with silence so the game is never given a time for audio
     // written before the endpoint has started its clock.
     BYTE *data;
-    hr = IAudioRenderClient_GetBuffer(render, capacity, &data);
+    hr = IAudioRenderClient_GetBuffer(render, audio->target, &data);
     if (FAILED(hr)) goto done;
-    hr = IAudioRenderClient_ReleaseBuffer(render, capacity, AUDCLNT_BUFFERFLAGS_SILENT);
+    hr = IAudioRenderClient_ReleaseBuffer(render, audio->target, AUDCLNT_BUFFERFLAGS_SILENT);
     if (FAILED(hr)) goto done;
-    clock.written_frames = capacity;
+    clock.written_frames = audio->target;
     DWORD task_index = 0;
     scheduling = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
 

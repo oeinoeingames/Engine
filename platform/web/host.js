@@ -2,6 +2,11 @@
 // One start() call owns one canvas and one WebAssembly instance.
 const ABI = 9, RATE = 48000, MAX_INPUTS = 64, EVENT_BYTES = 16, FRAME_BYTES = 408;
 const MAX_BLOCK = 1024;
+// Main-thread mixing only: how far ahead of the output clock it mixes, in seconds.
+const LEAD = 0.025, MAX_LEAD = 0.2;
+// Mixer records copied to the worklet, as sized in runtime/audio/mixer.zig.
+const COMMAND_BYTES = 40, MUSIC_BYTES = 24, STATUS_BYTES = 56;
+const COMMANDS = 256, MUSIC = 8192, CLIPS = 32;
 const A = {
     LANE_0: 0, CONFIRM: 4, BACK: 5, PAUSE: 6, TOGGLE_STAGE: 7, QUIT: 8, SUSPEND: 9, RESUME: 10,
     TOGGLE_WALL: 11, DIGIT_0: 12, CONTROL: 22, UP: 23, LEFT: 24, DOWN: 25, RIGHT: 26,
@@ -85,15 +90,16 @@ function fit(width, height, aspectWidth, aspectHeight) {
     return [(width - w) >> 1, (height - h) >> 1, w, h];
 }
 
+// The bytes are kept for the audio worklet, which cannot receive a compiled module.
 async function compile(source) {
     if (typeof source === 'string' || source instanceof URL) source = fetch(source);
     source = await source;
-    if (source instanceof WebAssembly.Module) return source;
+    if (source instanceof WebAssembly.Module) return {module: source, code: null};
     if (source instanceof Response) {
         if (!source.ok) throw new Error(`could not load ${source.url}: HTTP ${source.status}`);
         source = await source.arrayBuffer();
     }
-    return WebAssembly.compile(source);
+    return {module: await WebAssembly.compile(source), code: source};
 }
 async function bytes(source) {
     if (typeof source === 'string' || source instanceof URL) source = fetch(source);
@@ -179,26 +185,228 @@ class Movie {
     }
 }
 
-// Mixes on the main thread a little ahead of the output clock.
+// Runs inside the AudioWorklet. It is sent there as source text, so it can use nothing
+// from this module. A second instance of the game's module provides the mixer.
+function relayMixer() {
+    class Mixer extends AudioWorkletProcessor {
+        constructor() {
+            super();
+            this.state = 0;
+            this.port.onmessage = ({data}) => {
+                try {
+                    this.receive(data);
+                } catch (error) {
+                    this.port.postMessage({type: 'failed', reason: String(error)});
+                }
+            };
+            this.port.onmessageerror = () => this.port.postMessage({type: 'failed', reason: 'unreadable message'});
+        }
+        // The module's allocator never runs here, so new pages are free to use.
+        alloc(bytes) { return this.memory.grow(Math.ceil(bytes / 65536)) * 65536; }
+        copy(bytes) {
+            const at = this.alloc(bytes.byteLength);
+            new Uint8Array(this.memory.buffer, at).set(new Uint8Array(bytes.buffer));
+            return at;
+        }
+        async load(code) {
+            const module = await WebAssembly.compile(code), imports = {};
+            // The mixer calls none of the game's imports.
+            for (const {module: from, name} of WebAssembly.Module.imports(module))
+                (imports[from] ??= {})[name] = () => 0;
+            this.exports = (await WebAssembly.instantiate(module, imports)).exports;
+            this.memory = this.exports.memory;
+            this.port.postMessage({type: 'loaded'});
+        }
+        receive(message) {
+            if (message.type === 'load') {
+                this.load(message.code).catch(error => this.port.postMessage({type: 'failed', reason: String(error)}));
+            } else if (message.type === 'start') {
+                const state = this.copy(message.state);
+                message.clips.forEach((pcm, id) => this.exports.engine_web_audio_set_clip(state, id, this.copy(pcm)));
+                // Commands, music, status and one render quantum of PCM.
+                this.commandsAt = this.alloc(message.room);
+                this.musicAt = this.commandsAt + message.commandRoom;
+                this.statusAt = this.alloc(65536);
+                this.pcmAt = this.statusAt + 64;
+                this.start = message.frame;
+                this.state = state;
+            } else if (message.type === 'feed') {
+                const {commands, music} = message;
+                new Uint8Array(this.memory.buffer).set(commands, this.commandsAt);
+                new Uint8Array(this.memory.buffer).set(music, this.musicAt);
+                this.exports.engine_web_audio_push(this.state, this.commandsAt, commands.length / message.commandBytes,
+                    this.musicAt, music.length / message.musicBytes);
+            } else if (message.type === 'silent') {
+                // No device is pulling, so the page paces the mixer by its own clock.
+                for (let left = message.frames, ms = message.ms; left > 0; left -= 128, ms += 128000 / sampleRate)
+                    this.mix(Math.min(128, left), ms * 1e6);
+                this.report(message.frames, true);
+            }
+        }
+        mix(frames, ns) {
+            this.exports.engine_web_audio_mix(this.state, this.pcmAt, frames, BigInt(Math.round(ns)));
+        }
+        report(frames, wall) {
+            this.exports.engine_web_audio_status(this.state, this.statusAt);
+            const status = new Uint8Array(this.memory.buffer, this.statusAt, 56).slice();
+            this.port.postMessage({type: 'status', status, frames, wall, end: currentFrame + 128}, [status.buffer]);
+        }
+        process(_, [output]) {
+            if (!this.state) return true;
+            const [left, right] = output;
+            // Until then, what the page already scheduled is still playing.
+            const skip = Math.max(0, this.start - currentFrame), frames = left.length - skip;
+            if (frames <= 0) return true;
+            this.mix(frames, (currentFrame + skip) * 1e9 / sampleRate);
+            const pcm = new Float32Array(this.memory.buffer, this.pcmAt, frames * 2);
+            for (let i = 0; i < frames; ++i) {
+                left[skip + i] = pcm[2 * i];
+                right[skip + i] = pcm[2 * i + 1];
+            }
+            this.report(frames, false);
+            return true;
+        }
+    }
+    registerProcessor('relay-mixer', Mixer);
+}
+
+// Mixes in an AudioWorklet, so that the queue is a few milliseconds and a busy page does
+// not interrupt the sound. Until the worklet is ready, and where there is none, the main
+// thread mixes a little ahead of the output clock instead.
 class Output {
     constructor(host, block) {
         this.host = host;
         this.block = Math.min(MAX_BLOCK, Math.max(64, block || 128));
-        this.lead = 0.045;
+        this.lead = LEAD;
         this.next = 0; // next frame on the AudioContext timeline
         this.wall = performance.now(); // next frame time while no device is running
+        this.pumped = this.settled = this.wall;
         this.presented = 0;
         this.live = false;
+        this.node = null; // set once the worklet owns the mixer
+        this.report = null;
         try {
             this.context = new AudioContext({sampleRate: RATE, latencyHint: 'interactive'});
         } catch (error) {
             console.warn('Relay: audio output is unavailable, mixing silently', error);
         }
         this.timer = setInterval(() => host.guard(() => this.pump()), 10);
+        if (host.settings.audioWorklet !== false) this.load().catch(error => this.unavailable(error));
+    }
+    unavailable(reason) {
+        console.warn('Relay: no audio worklet, mixing on the main thread', reason);
+        this.pending?.disconnect();
+        this.pending = null;
+    }
+    async load() {
+        const {context, host} = this;
+        if (!context?.audioWorklet || !host.exports.engine_web_audio_state) return;
+        if (!host.code) return this.unavailable('start() got a compiled module, pass the bytes instead');
+        const source = `(${relayMixer})()`;
+        const blob = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+        try {
+            // Some browsers refuse blob: modules in pages opened from disk.
+            await context.audioWorklet.addModule(blob)
+                .catch(() => context.audioWorklet.addModule(`data:text/javascript,${encodeURIComponent(source)}`));
+        } finally {
+            URL.revokeObjectURL(blob);
+        }
+        if (host.done) return;
+        const node = new AudioWorkletNode(context, 'relay-mixer', {numberOfInputs: 0, outputChannelCount: [2]});
+        this.pending = node;
+        node.onprocessorerror = () => host.guard(() => {
+            if (this.node) throw new Error('the audio worklet stopped');
+            this.unavailable('processor error');
+        });
+        node.port.onmessage = ({data}) => host.guard(() => this.receive(node, data));
+        node.connect(context.destination);
+        node.port.postMessage({type: 'load', code: host.code});
+    }
+    // Hands the mixer over. From here the main thread only produces.
+    adopt(node) {
+        const {host} = this, wasm = host.exports;
+        const state = wasm.engine_web_audio_state(host.audioState);
+        this.commandRoom = COMMANDS * COMMAND_BYTES;
+        this.room = this.commandRoom + MUSIC * MUSIC_BYTES;
+        // Private pages for the copies. The Rust allocator accepts gaps.
+        this.statusAt = host.memory.grow(Math.ceil((this.room + 64) / 65536)) * 65536;
+        this.commandsAt = this.statusAt + 64;
+        this.musicAt = this.commandsAt + this.commandRoom;
+        const clips = [];
+        for (let id = 0; id < CLIPS && wasm.engine_web_audio_clip(state, id, this.statusAt); ++id) {
+            const [at, frames] = new Uint32Array(host.memory.buffer, this.statusAt, 2);
+            clips.push(new Float32Array(host.memory.buffer, at, frames * 2).slice());
+        }
+        wasm.engine_web_audio_cursors(state, this.statusAt);
+        this.sent = [...new Uint32Array(host.memory.buffer, this.statusAt, 2)];
+        const copy = host.view(state, wasm.engine_web_audio_size()).slice();
+        node.port.postMessage({
+            type: 'start', state: copy, clips, room: this.room, commandRoom: this.commandRoom,
+            frame: this.live ? this.next : 0,
+        }, [copy.buffer, ...clips.map(pcm => pcm.buffer)]);
+        this.state = state;
+        this.node = node;
+        this.pending = null;
+        this.wall = performance.now();
+        host.stats.audioWorklet = true;
+    }
+    receive(node, data) {
+        const {host} = this;
+        if (data.type === 'loaded') {
+            this.adopt(node);
+        } else if (data.type === 'failed') {
+            if (this.node) throw new Error(`the audio worklet failed: ${data.reason}`);
+            this.unavailable(data.reason);
+        } else if (data.type === 'status') {
+            host.stats.audioFrames += data.frames;
+            const view = new DataView(data.status.buffer);
+            // The mixer stamped context time, or page time when no device ran.
+            const stamped = Number(view.getBigUint64(32, true)) / 1e6;
+            this.presented = Math.max(this.presented, data.wall ? stamped : this.origin(performance.now()) + stamped);
+            view.setBigUint64(32, ns(this.presented), true);
+            this.report = {view, end: data.end, next: view.getBigUint64(40, true), wall: data.wall};
+            this.accept(view);
+        }
+    }
+    accept(view) {
+        this.host.view(this.statusAt, STATUS_BYTES).set(new Uint8Array(view.buffer));
+        this.host.exports.engine_web_audio_accept(this.state, this.statusAt);
+        const [, , , , low] = new Uint32Array(view.buffer);
+        this.host.stats.musicUnderruns = low;
+    }
+    // Before an update: the worklet has mixed on since its last report.
+    refresh() {
+        const report = this.report;
+        if (!this.node || !report || report.wall || report.view.getUint32(48, true)) return;
+        const since = Math.round(this.context.currentTime * RATE) - report.end;
+        report.view.setBigUint64(40, report.next + BigInt(Math.min(RATE / 5, Math.max(0, since))), true);
+        this.accept(report.view);
+    }
+    // After an update: send what it queued.
+    flush() {
+        const {host, node} = this;
+        if (!node) return;
+        const wasm = host.exports;
+        const commandCount = wasm.engine_web_audio_commands(this.state, this.sent[0], this.commandsAt);
+        const musicCount = wasm.engine_web_audio_music(this.state, this.sent[1], this.musicAt);
+        if (commandCount || musicCount) {
+            const commands = host.view(this.commandsAt, commandCount * COMMAND_BYTES).slice();
+            const music = host.view(this.musicAt, musicCount * MUSIC_BYTES).slice();
+            node.port.postMessage({type: 'feed', commands, music, commandBytes: COMMAND_BYTES, musicBytes: MUSIC_BYTES},
+                [commands.buffer, music.buffer]);
+            this.sent = [(this.sent[0] + commandCount) >>> 0, (this.sent[1] + musicCount) >>> 0];
+        }
     }
     unlock() {
         if (this.context?.state !== 'running' && !this.host.suspended)
             this.context?.resume().catch(() => {});
+    }
+    // Map the output timeline to performance.now(), the input timeline.
+    origin(now) {
+        const {context} = this, stamp = context.getOutputTimestamp?.();
+        return stamp?.performanceTime > 0 && stamp.contextTime > 0 && Math.abs(now - stamp.performanceTime) < 1000
+            ? stamp.performanceTime - stamp.contextTime * 1000
+            : now + ((context.outputLatency || context.baseLatency || 0) - context.currentTime) * 1000;
     }
     mix(frames, ms) {
         const {host} = this;
@@ -209,31 +417,38 @@ class Output {
         return new Float32Array(host.memory.buffer, host.pcm, frames * 2);
     }
     pump() {
-        const {host, context, block} = this;
+        const {host, context, block, node} = this;
         if (host.suspended || host.done) return;
-        const now = performance.now();
+        const now = performance.now(), gap = now - this.pumped;
+        this.pumped = now;
         if (context?.state !== 'running') {
             this.live = false;
             if (this.wall < now - 250) this.wall = now;
-            for (; this.wall < now + 10; this.wall += block * 1000 / RATE) this.mix(block, this.wall);
+            const from = this.wall;
+            let frames = 0;
+            for (; this.wall < now + 10; this.wall += block * 1000 / RATE, frames += block)
+                if (!node) this.mix(block, this.wall);
+            if (node && frames) node.port.postMessage({type: 'silent', frames, ms: from});
             return;
         }
+        if (node) return;
         const clock = context.currentTime;
         if (!this.live || this.next / RATE < clock + 0.003) {
             if (this.live) {
                 ++host.stats.underruns;
-                this.lead = Math.min(0.2, this.lead * 1.4);
+                // A blocked page (loading, a debugger) says nothing about the lead it needs.
+                if (gap < 100) this.lead = Math.min(MAX_LEAD, this.lead * 1.4);
+                this.settled = now;
             }
             this.live = true;
-            this.next = Math.ceil((clock + 0.012) * RATE);
+            this.next = Math.ceil((clock + 0.008) * RATE);
+        } else if (this.lead > LEAD && now - this.settled > 2000) {
+            this.lead = Math.max(LEAD, this.lead * 0.8);
+            this.settled = now;
         }
         const blocks = Math.ceil(((clock + this.lead) * RATE - this.next) / block);
         if (blocks <= 0) return;
-        // Map the output timeline to performance.now(), the input timeline.
-        const stamp = context.getOutputTimestamp?.();
-        const origin = stamp?.performanceTime > 0 && stamp.contextTime > 0 && Math.abs(now - stamp.performanceTime) < 1000
-            ? stamp.performanceTime - stamp.contextTime * 1000
-            : now + ((context.outputLatency || context.baseLatency || 0) - clock) * 1000;
+        const origin = this.origin(now);
         const buffer = context.createBuffer(2, blocks * block, RATE);
         const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
         for (let b = 0; b < blocks; ++b) {
@@ -243,10 +458,10 @@ class Output {
                 right[o] = pcm[2 * i + 1];
             }
         }
-        const node = context.createBufferSource();
-        node.buffer = buffer;
-        node.connect(context.destination);
-        node.start(this.next / RATE);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        source.start(this.next / RATE);
         this.next += blocks * block;
         this.wall = now;
     }
@@ -264,7 +479,8 @@ class Host {
     constructor(options) {
         this.settings = options;
         this.canvas = options.canvas;
-        this.stats = {frames: 0, audioFrames: 0, underruns: 0, inputDrops: 0};
+        this.stats = {frames: 0, audioFrames: 0, underruns: 0, inputDrops: 0,
+            audioWorklet: false, musicUnderruns: 0};
         this.events = [];
         this.signals = new AbortController();
         this.resolution = [0, 0];
@@ -859,7 +1075,9 @@ class Host {
             data.setUint32(at + 12, value, true);
         });
         this.view(this.frameAt, FRAME_BYTES).fill(0);
+        this.output?.refresh();
         const result = this.update(this.gameState, ns(now), this.eventsAt, events.length, present ? 1 : 0, this.frameAt);
+        this.output?.flush();
         if (result < 0) throw new Error(`the game stopped with host error ${result}`);
         if (!result) this.finish();
         return result > 0;
@@ -948,8 +1166,9 @@ class Host {
 export async function start(options) {
     if (!(options?.canvas instanceof HTMLCanvasElement)) throw new TypeError('start() needs a canvas element');
     const host = new Host(options);
-    const [module, pack] = await Promise.all([compile(options.wasm), bytes(options.pack)]);
+    const [{module, code}, pack] = await Promise.all([compile(options.wasm), bytes(options.pack)]);
     host.pack = pack;
+    host.code = code; // the audio worklet compiles it again
     try {
         // Games may bring their own import modules, e.g. to stream assets.
         const extra = options.imports?.(() => host.memory) ?? {};

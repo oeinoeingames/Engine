@@ -60,7 +60,10 @@ rustup target add wasm32-unknown-unknown
 
 - `mouse_look`은 Pointer Lock을 쓴다. 브라우저 규칙상 클릭이나 키 입력 뒤에 포인터가 고정되고, Esc를 누르면 고정이 풀리면서 게임에 `Back`이 전달된다.
 - F1~F12, Command·Alt 조합은 브라우저가 처리한다. Ctrl+W는 막을 수 없어 `web` 페이지는 실행 중 창을 닫을 때 확인을 받는다.
-- 오디오는 메인 스레드에서 약 45ms 앞서 믹스하고, 언더런이 생기면 여유를 200ms까지 늘린다. `Playback` 시계가 이 지연을 반영하지만, 버튼을 누른 뒤 효과음이 나기까지는 데스크톱보다 늦다.
+- 오디오는 AudioWorklet에서 믹스한다. worklet은 같은 wasm을 한 번 더 인스턴스화하고, 게임이 새로 보낸 명령과 음악만 메시지로 받는다. `SharedArrayBuffer`를 쓰지 않아 COOP/COEP 헤더가 필요 없고 `file://`에서도 동작한다. 소리는 다음 렌더 구간부터 나가며, 게임은 다음 프레임에 입력을 처리하므로 그 대기는 남는다. 게임의 정적 데이터와 클립은 worklet 메모리에도 한 벌 더 있다.
+- `start()`의 `wasm`에 컴파일한 `WebAssembly.Module`을 주면 worklet을 쓰지 못한다(브라우저가 worklet으로 넘기지 못한다). URL, `Response`, 바이트를 준다.
+- worklet을 쓸 수 없으면(위의 경우, 보안 컨텍스트가 아닌 페이지, `data:`와 `blob:` 스크립트를 막는 CSP, `audioWorklet: false`) 메인 스레드에서 25ms 앞서 믹스한다. 언더런이 생기면 여유를 200ms까지 늘리고, 2초 동안 끊기지 않을 때마다 20%씩 되돌린다. 100ms 넘게 페이지가 멈춘 때의 언더런은 여유를 늘리지 않는다.
+- `game.stats.audioWorklet`은 worklet이 믹스하는지 알려 준다. `musicUnderruns`는 worklet에서 게임이 음악을 제때 쓰지 못한 프레임 수다. 음악을 조금만 앞서 쓰는 게임은 프레임이 밀릴 때 이 값이 늘 수 있다.
 - 영상은 `<video>`가 디코딩하며 소리는 끈다. 파일은 HTML에 넣지 않으므로 HTTP로 제공한다. 탐색하려면 서버가 `Range` 요청을 받아야 하고, 다른 출처라면 CORS를 허용해야 한다. `file://`에서는 영상이 나오지 않을 수 있다.
 - HDR 출력, 프로파일러와 캡처는 지원하지 않는다. 검증에는 `./engine test`를 쓴다.
 - 최소 버전은 `DecompressionStream`과 WebAssembly SIMD를 지원하는 Chrome 91, Firefox 113, Safari 16.4다.

@@ -42,7 +42,8 @@ const show = (text, label) => {
     play.focus();
 };
 let assets, game;
-const load = () => assets ??= Promise.all([unpack('wasm').then(b => WebAssembly.compile(b)), unpack('pack')]);
+// start() gets the bytes rather than a compiled module, so that its audio worklet can compile them too.
+const load = () => assets ??= Promise.all([unpack('wasm'), unpack('pack')]);
 load().catch(() => {});
 play.onclick = async () => {
     play.disabled = true;

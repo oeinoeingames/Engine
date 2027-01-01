@@ -13,6 +13,8 @@ export interface StartOptions {
   storage?: Pick<Storage, "getItem" | "setItem">;
   /** false keeps 2D drawing on the CPU. By default a deferred canvas is drawn with WebGL2. */
   gpuQuads?: boolean;
+  /** false mixes on the main thread. By default an AudioWorklet mixes where the browser has one. */
+  audioWorklet?: boolean;
   /** URL for a video the game opens by path. Defaults to the path itself; "" skips it. */
   video?(path: string): string;
   /** Called once when the game ends, with null after a normal exit. */
@@ -24,7 +26,15 @@ export interface StartOptions {
 export interface Game {
   readonly canvas: HTMLCanvasElement;
   readonly running: boolean;
-  readonly stats: { frames: number; audioFrames: number; underruns: number; inputDrops: number };
+  readonly stats: {
+    frames: number; audioFrames: number; inputDrops: number;
+    /** Gaps in main-thread mixing. The worklet cannot observe device gaps. */
+    underruns: number;
+    /** Whether the worklet is mixing. */
+    audioWorklet: boolean;
+    /** Music frames the game had not written in time. Counted while the worklet mixes. */
+    musicUnderruns: number;
+  };
   /** Same as leaving the window on desktop: silent and frozen until resume(). */
   pause(): void;
   resume(): void;

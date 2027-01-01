@@ -101,6 +101,8 @@ static const AudioObjectPropertyAddress BufferSize = {
     kAudioObjectPropertyElementMain
 };
 
+enum { PreferredBufferFrames = 128 };
+
 static AudioDeviceID default_device(void) {
     AudioDeviceID device = kAudioObjectUnknown;
     UInt32 size = sizeof(device);
@@ -155,9 +157,29 @@ static uint64_t output_latency(AudioUnit unit, AudioDeviceID device) {
     return (uint64_t)((unitSeconds + frames / rate) * 1e9);
 }
 
+// Asks for a short IO cycle, since new sound waits for the next one. The device
+// default is usually 512 frames. This is this process's setting: CoreAudio runs
+// the hardware at the smallest size any client asks for.
+static uint32_t shorten_buffer(AudioDeviceID device) {
+    const AudioObjectPropertyAddress limits = {
+        kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    AudioValueRange range = {0, 0};
+    UInt32 size = sizeof(range);
+    if (AudioObjectGetPropertyData(device, &limits, 0, NULL, &size, &range) == noErr
+        && range.mMaximum >= range.mMinimum && range.mMaximum > 0) {
+        UInt32 frames = (UInt32)MIN(MAX((Float64)PreferredBufferFrames, range.mMinimum), range.mMaximum);
+        // A refusal leaves the default, which still plays.
+        AudioObjectSetPropertyData(device, &BufferSize, 0, NULL, sizeof(frames), &frames);
+    }
+    return property_u32(device, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal);
+}
+
 @implementation MacAudio {
     AudioUnit _unit;
     AudioDeviceID _device;
+    uint32_t _bufferFrames;
     AudioObjectPropertyListenerBlock _changeListener;
     MacAudioContext _audio;
     BOOL _running;
@@ -176,10 +198,16 @@ static uint64_t output_latency(AudioUnit unit, AudioDeviceID device) {
     if (!_audio.mix) return self;
     __weak MacAudio *weakSelf = self;
     _changeListener = ^(UInt32 count, const AudioObjectPropertyAddress *addresses) {
-        (void)count;
-        (void)addresses;
         MacAudio *audio = weakSelf;
-        if (audio) audio->_needsRestart = YES;
+        if (!audio) return;
+        for (UInt32 i = 0; i < count; ++i) {
+            // Our own buffer size request is reported here too.
+            if (addresses[i].mSelector != kAudioDevicePropertyBufferFrameSize
+                || property_u32(audio->_device, kAudioDevicePropertyBufferFrameSize,
+                                kAudioObjectPropertyScopeGlobal) != audio->_bufferFrames) {
+                audio->_needsRestart = YES;
+            }
+        }
     };
     AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutput,
                                         dispatch_get_main_queue(), _changeListener);
@@ -224,6 +252,7 @@ static uint64_t output_latency(AudioUnit unit, AudioDeviceID device) {
         _silent = !requireDevice;
         return _silent;
     }
+    _bufferFrames = shorten_buffer(_device);
     const AudioObjectPropertyAddress *properties[] = {&NominalRate, &DeviceAlive, &BufferSize};
     for (NSUInteger i = 0; i < sizeof(properties) / sizeof(*properties); ++i) {
         if (AudioObjectHasProperty(_device, properties[i])) {

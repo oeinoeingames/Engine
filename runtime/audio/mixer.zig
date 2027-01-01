@@ -335,6 +335,92 @@ export fn engine_audio_underruns(state: *const State) u64 {
     return load64(&state.underruns, .monotonic);
 }
 
+// The browser mixes in an AudioWorklet, which has its own memory. The game keeps
+// producing into its State and the host copies what is new into a second State in
+// the worklet, then copies the consumer cursors and the clock anchor back.
+const LinkStatus = extern struct {
+    command_read: u32,
+    stream_read: u32,
+    voices_released: u32,
+    unused: u32 = 0,
+    underruns: u64,
+    playback: Playback,
+};
+
+comptime {
+    // platform/web/host.js copies these by size and reads LinkStatus by offset.
+    if (@import("builtin").target.cpu.arch == .wasm32) {
+        std.debug.assert(@sizeOf(Command) == 40 and @sizeOf(StreamFrame) == 24);
+        std.debug.assert(@sizeOf(LinkStatus) == 56 and @offsetOf(LinkStatus, "playback") == 24);
+    }
+}
+
+export fn engine_audio_link_cursors(state: *const State, out: *[2]u32) void {
+    out.* = .{ state.command_write, state.stream_write };
+}
+
+export fn engine_audio_link_commands(state: *const State, from: u32, out: [*]Command) u32 {
+    const count = @min(state.command_write -% from, command_capacity);
+    for (0..count) |i| out[i] = state.commands[(from +% @as(u32, @intCast(i))) % command_capacity];
+    return count;
+}
+
+export fn engine_audio_link_music(state: *const State, from: u32, out: [*]StreamFrame) u32 {
+    const count = @min(state.stream_write -% from, music_capacity);
+    for (0..count) |i| out[i] = state.stream[(from +% @as(u32, @intCast(i))) % music_capacity];
+    return count;
+}
+
+// Music goes in with the commands, so that a callback never sees one without the other.
+export fn engine_audio_link_push(
+    state: *State,
+    commands: [*]const Command,
+    command_count: u32,
+    frames: [*]const StreamFrame,
+    frame_count: u32,
+) void {
+    for (0..frame_count) |i| {
+        state.stream[state.stream_write % music_capacity] = frames[i];
+        state.stream_write +%= 1;
+    }
+    for (0..command_count) |i| {
+        state.commands[state.command_write % command_capacity] = commands[i];
+        state.command_write +%= 1;
+    }
+}
+
+export fn engine_audio_link_status(state: *const State, out: *LinkStatus) void {
+    out.* = .{
+        .command_read = state.command_read,
+        .stream_read = state.stream_read,
+        .voices_released = state.voices_released,
+        .underruns = state.underruns,
+        .playback = state.playback,
+    };
+}
+
+export fn engine_audio_link_accept(state: *State, status: *const LinkStatus) void {
+    state.command_read = status.command_read;
+    state.stream_read = status.stream_read;
+    state.voices_released = status.voices_released;
+    state.underruns = status.underruns;
+    state.paused = status.playback.paused != 0;
+    state.generation = status.playback.generation;
+    state.sample = status.playback.sample;
+    publish(state, status.playback.playback_ns, status.playback.next_sample);
+}
+
+export fn engine_audio_link_clip(state: *const State, id: u32, out: *[2]usize) u32 {
+    if (id >= state.clip_count) return 0;
+    out.* = .{ @intFromPtr(state.clips[id].pcm), state.clips[id].frames };
+    return 1;
+}
+
+// Points a copied State at this memory's own copy of a clip.
+export fn engine_audio_link_set_clip(state: *State, id: u32, pcm: [*]const f32) void {
+    if (id < state.clip_count) state.clips[id].pcm = pcm;
+}
+
 fn addPanned(total: *Stereo, pcm: Stereo, gain: f32, pan: f32) void {
     total.left += pcm.left * gain * (1 - @max(0, pan));
     total.right += pcm.right * gain * (1 + @min(0, pan));
@@ -501,4 +587,41 @@ test "single producer and consumer cursors wrap at u32 max" {
     try std.testing.expectEqual(samples, output);
     try std.testing.expectEqual(2, state.stream_read);
     try std.testing.expectEqual(0, state.command_read);
+}
+
+test "a linked copy mixes what the producer queued and reports back" {
+    var producer: State = undefined;
+    @memset(std.mem.asBytes(&producer), 0);
+    engine_audio_init(&producer, 2);
+    const clip = [_]f32{ 0.25, 0.25, 0.25, 0.25 };
+    try std.testing.expectEqual(0, engine_audio_register(&producer, &clip, 2));
+
+    var renderer: State = undefined;
+    @memcpy(std.mem.asBytes(&renderer), std.mem.asBytes(&producer));
+    engine_audio_link_set_clip(&renderer, 0, &clip);
+    var sent: [2]u32 = undefined;
+    engine_audio_link_cursors(&producer, &sent);
+
+    try std.testing.expectEqual(1, engine_audio_command(&producer, &.{ .kind = .schedule, .clip = 0, .bus = .effects, .gain = 1 }));
+    try std.testing.expectEqual(2, engine_audio_write_music(&producer, &.{ 0.5, 0.5, 0.5, 0.5 }, 2));
+    var commands: [command_capacity]Command = undefined;
+    var frames: [4]StreamFrame = undefined;
+    const command_count = engine_audio_link_commands(&producer, sent[0], &commands);
+    const frame_count = engine_audio_link_music(&producer, sent[1], &frames);
+    engine_audio_link_push(&renderer, &commands, command_count, &frames, frame_count);
+
+    var output: [4]f32 = undefined;
+    engine_audio_mix(&renderer, &output, 2, 7);
+    try std.testing.expectEqual([4]f32{ 0.75, 0.75, 0.75, 0.75 }, output);
+
+    var status: LinkStatus = undefined;
+    engine_audio_link_status(&renderer, &status);
+    engine_audio_link_accept(&producer, &status);
+    var playback: Playback = undefined;
+    try std.testing.expectEqual(1, engine_audio_playback(&producer, &playback));
+    try std.testing.expectEqual(7, playback.playback_ns);
+    try std.testing.expectEqual(2, playback.next_sample);
+    try std.testing.expectEqual(producer.command_write, producer.command_read);
+    try std.testing.expectEqual(2, producer.stream_read);
+    try std.testing.expectEqual(1, producer.voices_released);
 }

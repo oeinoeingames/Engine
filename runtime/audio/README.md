@@ -32,6 +32,10 @@ coefficients. The basic and rhythm profiles use a render path with spatial DSP
 compiled out. Clipping uses a hard output clamp. The callback performs no
 allocation, file access, decoding, or lock acquisition.
 
+In a browser the renderer runs in an AudioWorklet with its own memory. The
+`engine_audio_link_*` functions copy new commands and music frames into a second
+state there, and copy the consumer cursors and clock anchor back.
+
 ```sh
 cargo test -p audio --release
 zig test runtime/audio/mixer.zig -O ReleaseFast
