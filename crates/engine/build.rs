@@ -71,14 +71,33 @@ fn main() {
         for path in sources.iter().chain(&headers) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join("platform/video").display()
+        );
         cc::Build::new()
             .files(sources)
+            .file(root.join("platform/video/video.c"))
+            .file(root.join("platform/video/source_mf.c"))
+            .define("ENGINE_VIDEO", None)
             .include(root.join("include"))
             .define("_WIN32_WINNT", "0x0a00")
             .flag_if_supported("/std:c11")
             .flag_if_supported("-std=c11")
             .compile("engine_host");
-        for lib in ["user32", "ole32", "avrt", "psapi", "xinput9_1_0"] {
+        for lib in [
+            "user32",
+            "ole32",
+            "avrt",
+            "psapi",
+            "xinput9_1_0",
+            // Video decoding: Media Foundation on a Direct3D 11 device.
+            "mfplat",
+            "mfreadwrite",
+            "mfuuid",
+            "d3d11",
+            "uuid",
+        ] {
             println!("cargo:rustc-link-lib={lib}");
         }
     } else if target.ends_with("apple-darwin") {

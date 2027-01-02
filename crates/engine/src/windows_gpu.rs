@@ -1,4 +1,5 @@
 use crate::host::FrameSample;
+use crate::windows_quads::{Quad, QuadRenderer};
 #[cfg(feature = "3d")]
 use crate::windows_world::{WorldFrame, WorldRenderer};
 use core::{cell::Cell, ffi::c_void, num::NonZeroIsize};
@@ -29,6 +30,9 @@ unsafe extern "system" {
 }
 
 const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+// The stored bytes of the frame, for quads that blend as the CPU does.
+const QUAD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const _: () = assert!(size_of::<Quad>() == size_of::<crate::graphics::Quad>());
 const PRESENT_SHADER: &str = r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -79,6 +83,12 @@ pub(crate) struct FrameExtent {
     pub fit: bool,
 }
 
+/// Draw commands in place of an overlay, positioned on a `canvas` of this size.
+pub(crate) struct QuadFrame<'a> {
+    pub quads: &'a [Quad],
+    pub canvas: [u32; 2],
+}
+
 struct ColorImage {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -114,9 +124,10 @@ struct GpuTimings {
 }
 
 pub(crate) struct WindowsGpu {
-    surface: wgpu::Surface<'static>,
+    /// `None` renders on the adapter with no window or display.
+    surface: Option<wgpu::Surface<'static>>,
     instance: wgpu::Instance,
-    window: Win32WindowHandle,
+    window: Option<Win32WindowHandle>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -124,6 +135,7 @@ pub(crate) struct WindowsGpu {
     display: DisplayPipelines,
     target: Option<ColorImage>,
     overlay: Option<ColorImage>,
+    quads: QuadRenderer,
     #[cfg(feature = "3d")]
     world: WorldRenderer,
     timings: Option<GpuTimings>,
@@ -131,17 +143,23 @@ pub(crate) struct WindowsGpu {
 }
 
 impl WindowsGpu {
-    /// The HWND must have been created by this module's executable and must remain
-    /// valid on the calling thread until this renderer is dropped.
+    /// A non-null HWND must have been created by this module's executable and must
+    /// remain valid on the calling thread until this renderer is dropped. A null
+    /// HWND renders offscreen.
     pub(crate) unsafe fn new(hwnd: *mut c_void, backend: Backend) -> Result<Self, String> {
         reset_backend();
-        let hwnd = NonZeroIsize::new(hwnd as isize).ok_or("invalid window handle")?;
-        let mut window = Win32WindowHandle::new(hwnd);
-        window.hinstance =
-            NonZeroIsize::new(unsafe { GetModuleHandleW(core::ptr::null()) } as isize);
-        if window.hinstance.is_none() {
-            return Err("could not obtain the Windows instance handle".into());
-        }
+        let window = match NonZeroIsize::new(hwnd as isize) {
+            Some(hwnd) => {
+                let mut window = Win32WindowHandle::new(hwnd);
+                window.hinstance =
+                    NonZeroIsize::new(unsafe { GetModuleHandleW(core::ptr::null()) } as isize);
+                if window.hinstance.is_none() {
+                    return Err("could not obtain the Windows instance handle".into());
+                }
+                Some(window)
+            }
+            None => None,
+        };
 
         match backend {
             Backend::Vulkan => unsafe { Self::open(window, wgpu::Backends::VULKAN) }
@@ -159,37 +177,57 @@ impl WindowsGpu {
         }
     }
 
-    unsafe fn open(window: Win32WindowHandle, backends: wgpu::Backends) -> Result<Self, String> {
+    unsafe fn open(
+        window: Option<Win32WindowHandle>,
+        backends: wgpu::Backends,
+    ) -> Result<Self, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backends;
         descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Auto;
         let instance = wgpu::Instance::new(descriptor);
-        let surface = unsafe { create_surface(&instance, window) }?;
+        let surface = match window {
+            Some(window) => Some(unsafe { create_surface(&instance, window) }?),
+            None => None,
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
+            compatible_surface: surface.as_ref(),
             ..Default::default()
         }))
         .map_err(|error| format!("could not find a compatible graphics adapter: {error}"))?;
 
-        let capabilities = surface.get_capabilities(&adapter);
-        let mut config = surface
-            .get_default_config(&adapter, 1, 1)
-            .ok_or("the adapter cannot present to the window")?;
-        config.format = capabilities
-            .formats
-            .iter()
-            .find(|format| format.has_srgb_suffix())
-            .or_else(|| {
-                capabilities.formats.iter().find(|format| {
-                    matches!(
-                        format,
-                        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
-                    )
+        // Without a window the present pipeline is never used; any format builds it.
+        let mut config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: Vec::new(),
+            color_space: Default::default(),
+        };
+        if let Some(surface) = &surface {
+            let capabilities = surface.get_capabilities(&adapter);
+            config = surface
+                .get_default_config(&adapter, 1, 1)
+                .ok_or("the adapter cannot present to the window")?;
+            config.format = capabilities
+                .formats
+                .iter()
+                .find(|format| format.has_srgb_suffix())
+                .or_else(|| {
+                    capabilities.formats.iter().find(|format| {
+                        matches!(
+                            format,
+                            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+                        )
+                    })
                 })
-            })
-            .copied()
-            .ok_or("the adapter has no compatible SDR surface format")?;
-        config.present_mode = wgpu::PresentMode::Fifo;
+                .copied()
+                .ok_or("the adapter has no compatible SDR surface format")?;
+            config.present_mode = wgpu::PresentMode::Fifo;
+        }
 
         let timestamp_features =
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
@@ -225,6 +263,7 @@ impl WindowsGpu {
         let display = DisplayPipelines::new(&device, config.format);
         #[cfg(feature = "3d")]
         let world = WorldRenderer::new(&adapter, &device, &queue, FRAME_FORMAT);
+        let quads = QuadRenderer::new(&device, QUAD_FORMAT);
         let period_ns = f64::from(queue.get_timestamp_period());
         let timings = if can_timestamp && period_ns.is_finite() && period_ns > 0.0 {
             Some(GpuTimings::new(&device, period_ns))
@@ -255,6 +294,7 @@ impl WindowsGpu {
             display,
             target: None,
             overlay: None,
+            quads,
             #[cfg(feature = "3d")]
             world,
             timings,
@@ -262,9 +302,12 @@ impl WindowsGpu {
         })
     }
 
-    pub(crate) fn present(
+    /// # Safety
+    /// The pixels the quads point at must be readable, as `EngineQuad` says.
+    pub(crate) unsafe fn present(
         &mut self,
         overlay: Option<(&[u8], u32, u32)>,
+        quads: Option<QuadFrame<'_>>,
         clear_rgb: [f32; 3],
         #[cfg(feature = "3d")] scene: Option<&WorldFrame<'_>>,
         extent: FrameExtent,
@@ -287,38 +330,51 @@ impl WindowsGpu {
                 "frame or window dimensions exceed the graphics device limit of {max_size}"
             ));
         }
-        if self.needs_configure
-            || (self.config.width, self.config.height) != (window_width, window_height)
-        {
-            self.config.width = window_width;
-            self.config.height = window_height;
-            self.surface.configure(&self.device, &self.config);
-            self.check_error()?;
-            self.needs_configure = false;
+        if let Some(surface) = &self.surface {
+            if self.needs_configure
+                || (self.config.width, self.config.height) != (window_width, window_height)
+            {
+                self.config.width = window_width;
+                self.config.height = window_height;
+                surface.configure(&self.device, &self.config);
+                self.check_error()?;
+                self.needs_configure = false;
+            }
         }
 
-        let surface_frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => Some(frame),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                self.needs_configure = true;
-                Some(frame)
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => None,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.needs_configure = true;
-                None
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                self.check_error()?;
-                // The host keeps the HWND alive until this renderer is dropped.
-                self.surface = unsafe { create_surface(&self.instance, self.window) }?;
-                self.needs_configure = true;
-                None
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                self.check_error()?;
-                return Err("could not acquire a graphics surface texture".into());
-            }
+        let acquired = self
+            .surface
+            .as_ref()
+            .map(|surface| surface.get_current_texture());
+        let surface_frame = match acquired {
+            None => None,
+            Some(acquired) => match acquired {
+                wgpu::CurrentSurfaceTexture::Success(frame) => Some(frame),
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    self.needs_configure = true;
+                    Some(frame)
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    None
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    self.needs_configure = true;
+                    None
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    self.check_error()?;
+                    // The host keeps the HWND alive until this renderer is dropped.
+                    if let Some(window) = self.window {
+                        self.surface = Some(unsafe { create_surface(&self.instance, window) }?);
+                    }
+                    self.needs_configure = true;
+                    None
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    self.check_error()?;
+                    return Err("could not acquire a graphics surface texture".into());
+                }
+            },
         };
 
         let target = color_image(
@@ -327,6 +383,7 @@ impl WindowsGpu {
             &self.display.image_layout,
             [width, height],
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            &[QUAD_FORMAT],
         );
         let mut encoder = self
             .device
@@ -373,6 +430,7 @@ impl WindowsGpu {
                 &self.display.image_layout,
                 [overlay_width, overlay_height],
                 wgpu::TextureUsages::COPY_DST,
+                &[],
             );
             self.queue.write_texture(
                 overlay.texture.as_image_copy(),
@@ -399,6 +457,24 @@ impl WindowsGpu {
             );
         }
 
+        if let Some(frame) = quads {
+            let view = target.texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(QUAD_FORMAT),
+                ..Default::default()
+            });
+            // Safety: the caller vouches for the pixels.
+            unsafe {
+                self.quads.draw(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &view,
+                    frame.canvas,
+                    frame.quads,
+                )
+            }?;
+        }
+
         if let Some(frame) = &surface_frame {
             let view = frame.texture.create_view(&Default::default());
             let mut pass = color_pass(&mut encoder, &view, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
@@ -422,6 +498,11 @@ impl WindowsGpu {
         }
         if let Some(frame) = surface_frame {
             self.queue.present(frame);
+        } else if self.surface.is_none() {
+            // Nothing else paces submission, so frames would pile up in memory.
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|error| format!("graphics device did not finish a frame: {error}"))?;
         }
         self.check_error()
     }
@@ -691,6 +772,7 @@ fn color_image<'a>(
     layout: &wgpu::BindGroupLayout,
     [width, height]: [u32; 2],
     usage: wgpu::TextureUsages,
+    view_formats: &[wgpu::TextureFormat],
 ) -> &'a ColorImage {
     if image
         .as_ref()
@@ -709,7 +791,7 @@ fn color_image<'a>(
             texture_binding_view_dimension: None,
             format: FRAME_FORMAT,
             usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
+            view_formats,
         });
         let view = texture.create_view(&Default::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

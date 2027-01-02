@@ -167,6 +167,58 @@ pub fn texture_key() -> u64 {
 const RETAINED: u32 = 0x100;
 /// Quad flag: every source pixel has alpha 255.
 const OPAQUE: u32 = 0x200;
+/// Quad flag: add light, `(SrcAlpha, One)`, instead of drawing over.
+const ADDITIVE: u32 = 0x400;
+/// Quad flag: an anti-aliased solid shape. `dest` is its bounds and `source`,
+/// `pitch` and `height` its geometry in [`SHAPE_UNIT`]ths of a pixel:
+/// a box is centre x, y and half width, height in `source`, the corner radius
+/// in `pitch` and the stroke width (0 fills) in `height`, turned by the angle
+/// in the upper 16 bits.
+const SHAPE: u32 = 0x800;
+/// Quad flag, with [`SHAPE`]: a triangle. `source` holds two corners and
+/// `pitch`, `height` the third. Bits 16..19 mark the anti-aliased edges.
+const TRIANGLE: u32 = 0x1000;
+/// Quad flag: a sprite turned about the middle of `dest` by the angle in the
+/// upper 16 bits, clockwise on screen in 65536ths of a turn.
+const ROTATED: u32 = 0x2000;
+const SHAPE_UNIT: f32 = 16.0;
+/// Shape coordinates are limited to this many pixels from the origin.
+const SHAPE_LIMIT: f32 = 1.0e6;
+
+/// Radians, clockwise on screen, as the upper bits of the quad flags.
+fn turn(angle: f32) -> u32 {
+    let turns = angle * (0.5 * core::f32::consts::FRAC_1_PI);
+    let part = turns - libm::floorf(turns);
+    (libm::roundf(part * 65536.0) as u32) & 0xffff
+}
+
+fn heading(turned: u32) -> (f32, f32) {
+    let angle = turned as f32 * (core::f32::consts::TAU / 65536.0);
+    (libm::sinf(angle), libm::cosf(angle))
+}
+
+/// The pixels a command can touch.
+fn bounds(cmd: &Quad) -> Rect {
+    if cmd.flags & ROTATED == 0 {
+        return cmd.dest;
+    }
+    let (sin, cos) = heading(cmd.flags >> 16);
+    let (hx, hy) = (cmd.dest.w as f32 * 0.5, cmd.dest.h as f32 * 0.5);
+    let (x, y) = (cmd.dest.x as f32 + hx, cmd.dest.y as f32 + hy);
+    let ex = libm::fabsf(cos) * hx + libm::fabsf(sin) * hy;
+    let ey = libm::fabsf(sin) * hx + libm::fabsf(cos) * hy;
+    covering(x - ex, y - ey, x + ex, y + ey)
+}
+
+fn covering(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    let (x, y) = (libm::floorf(x0) as i32, libm::floorf(y0) as i32);
+    Rect::new(
+        x,
+        y,
+        (libm::ceilf(x1) as i32).saturating_sub(x),
+        (libm::ceilf(y1) as i32).saturating_sub(y),
+    )
+}
 /// A deferred canvas's own copy of an image it was asked to draw.
 struct Held {
     pixels: Box<[u8]>,
@@ -229,8 +281,19 @@ unsafe extern "C" {
 
 /// Fill tightly packed RGBA8 `bytes` from the commands of a deferred canvas.
 pub(crate) fn rasterize(quads: &[Quad], bytes: &mut [u8], width: u32, height: u32) {
-    let mut pixels = alloc::vec![0u32; width as usize * height as usize];
-    assert_eq!(bytes.len(), pixels.len() * 4);
+    bytes.fill(0);
+    rasterize_over(quads, bytes, width, height);
+}
+
+/// Draw the commands over what `bytes` already holds.
+pub(crate) fn rasterize_over(quads: &[Quad], bytes: &mut [u8], width: u32, height: u32) {
+    let mut pixels: Vec<u32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&pixel| u32::from_le_bytes(pixel))
+        .collect();
+    assert_eq!(pixels.len(), width as usize * height as usize);
     // SAFETY: quads borrowed from a canvas point at pixels it keeps alive.
     unsafe {
         engine_draw(
@@ -321,6 +384,19 @@ impl Canvas {
             );
             self.paint(|d| d.fill(0, 0, w, h, color));
         }
+    }
+    /// Change the logical size, keeping the density. The contents are lost.
+    /// Does nothing when the size already matches; false if it cannot be made.
+    pub fn resize(&mut self, width: u32, height: u32) -> bool {
+        if self.logical_size() == (width, height) {
+            return true;
+        }
+        let Some(mut next) = Self::scaled(width, height, self.density) else {
+            return false;
+        };
+        next.deferred = self.deferred;
+        *self = next;
+        true
     }
     /// Keep draw commands for a GPU host instead of filling pixels. Painting
     /// accumulates until [`Self::clear`], so call that before redrawing (a frame
@@ -480,6 +556,7 @@ impl Canvas {
                 self.height as i32 / self.density,
             ),
             layer: 0,
+            blend: 0,
             unsorted: false,
             _textures: PhantomData,
         };
@@ -515,6 +592,7 @@ pub struct DrawList<'a, 'tex> {
     clip: Rect,
     offset: (i32, i32), // see [`DrawList::translated`]
     layer: u8,
+    blend: u32, // see [`DrawList::additive`]
     unsorted: bool,
     _textures: PhantomData<&'tex [u8]>,
 }
@@ -537,6 +615,15 @@ impl<'tex> DrawList<'_, 'tex> {
         self.offset = (old.0.saturating_add(dx), old.1.saturating_add(dy));
         f(self);
         self.offset = old;
+    }
+    /// Draw everything in `f` with additive blending: each colour is scaled by
+    /// its alpha and added to what is below, saturating at white. Draw order
+    /// and layers work as usual. Nests.
+    pub fn additive(&mut self, f: impl FnOnce(&mut Self)) {
+        let old = self.blend;
+        self.blend = ADDITIVE;
+        f(self);
+        self.blend = old;
     }
     fn moved(&self, r: Rect) -> Rect {
         Rect::new(
@@ -569,7 +656,8 @@ impl<'tex> DrawList<'_, 'tex> {
             .y
             .saturating_add(self.offset.1.saturating_mul(self.density));
         cmd.clip = self.clip.scaled(self.density);
-        if cmd.tint >> 24 == 0 || !cmd.clip.intersection(cmd.dest).valid() {
+        cmd.flags |= self.blend;
+        if cmd.tint >> 24 == 0 || !cmd.clip.intersection(bounds(&cmd)).valid() {
             return;
         }
         assert!(self.commands.len() < 1 << 24, "too many draw calls");
@@ -625,6 +713,259 @@ impl<'tex> DrawList<'_, 'tex> {
             order: 0,
         });
         true
+    }
+    /// [`Self::sprite`] turned by `angle` radians, clockwise on screen.
+    /// `pivot` is the point that stays put, measured from the corner of `dest`;
+    /// `(dest.w as f32 / 2.0, dest.h as f32 / 2.0)` spins it in place. The
+    /// centre lands on a half pixel. Edges are anti-aliased.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprite_rotated(
+        &mut self,
+        texture: Texture<'tex>,
+        source: Rect,
+        dest: Rect,
+        angle: f32,
+        pivot: (f32, f32),
+        tint: u32,
+        flip: Flip,
+    ) -> bool {
+        if !source.valid()
+            || source.intersection(texture.bounds()) != source
+            || !dest.valid()
+            || !angle.is_finite()
+            || !(pivot.0.is_finite() && pivot.1.is_finite())
+        {
+            return false;
+        }
+        let turned = turn(angle);
+        let (sin, cos) = heading(turned);
+        let (ox, oy) = (dest.w as f32 * 0.5 - pivot.0, dest.h as f32 * 0.5 - pivot.1);
+        // Where the middle of the sprite ends up, in physical pixels.
+        let density = self.density as f32;
+        let x = (dest.x as f32 + pivot.0 + ox * cos - oy * sin) * density;
+        let y = (dest.y as f32 + pivot.1 + ox * sin + oy * cos) * density;
+        let (w, h) = (
+            dest.w.saturating_mul(self.density),
+            dest.h.saturating_mul(self.density),
+        );
+        let placed = Rect::new(
+            libm::roundf(x - w as f32 * 0.5) as i32,
+            libm::roundf(y - h as f32 * 0.5) as i32,
+            w,
+            h,
+        );
+        let mut flags = flip as u32
+            | if texture.retained { RETAINED } else { 0 }
+            | if texture.opaque_pixels { OPAQUE } else { 0 };
+        if turned != 0 {
+            flags |= ROTATED | turned << 16;
+        }
+        self.add_physical(Quad {
+            pixels: texture.bytes.as_ptr(),
+            pitch: texture.width,
+            height: texture.height,
+            key: texture.key,
+            revision: texture.revision,
+            tint,
+            source,
+            dest: placed,
+            clip: self.clip,
+            flags,
+            order: 0,
+        });
+        true
+    }
+    /// Logical units to physical pixels, or `None` when unusable.
+    fn pixel(&self, (x, y): (f32, f32)) -> Option<(f32, f32)> {
+        let density = self.density as f32;
+        let x = (x + self.offset.0 as f32) * density;
+        let y = (y + self.offset.1 as f32) * density;
+        (x.is_finite() && y.is_finite()).then(|| {
+            (
+                x.clamp(-SHAPE_LIMIT, SHAPE_LIMIT),
+                y.clamp(-SHAPE_LIMIT, SHAPE_LIMIT),
+            )
+        })
+    }
+    fn solid_shape(&mut self, bounds: Rect, source: Rect, extra: [u32; 2], flags: u32, color: u32) {
+        let cmd = Quad {
+            pixels: ptr::null(),
+            pitch: extra[0],
+            key: 0,
+            revision: 0,
+            height: extra[1],
+            tint: color,
+            source,
+            dest: bounds,
+            clip: self.clip,
+            flags: SHAPE | flags,
+            order: 0,
+        };
+        // The offset is already part of the geometry.
+        let offset = core::mem::take(&mut self.offset);
+        self.add_physical(cmd);
+        self.offset = offset;
+    }
+    /// A box in physical pixels: centre, half size, corner radius, stroke.
+    fn turned_box(
+        &mut self,
+        (x, y): (f32, f32),
+        (hx, hy): (f32, f32),
+        radius: f32,
+        stroke: f32,
+        angle: f32,
+        color: u32,
+    ) {
+        if !(hx > 0.0 && hy > 0.0 && radius.is_finite() && stroke.is_finite() && angle.is_finite())
+        {
+            return;
+        }
+        let (hx, hy) = (hx.min(SHAPE_LIMIT), hy.min(SHAPE_LIMIT));
+        let radius = radius.clamp(0.0, hx.min(hy));
+        // A stroke that meets in the middle is a fill.
+        let stroke = if stroke >= hx.min(hy) {
+            0.0
+        } else {
+            stroke.max(0.0)
+        };
+        let turned = turn(angle);
+        let (sin, cos) = heading(turned);
+        let (sin, cos) = (libm::fabsf(sin), libm::fabsf(cos));
+        let (ex, ey) = (cos * hx + sin * hy, sin * hx + cos * hy);
+        let fixed = |v: f32| libm::roundf(v * SHAPE_UNIT) as i32;
+        self.solid_shape(
+            covering(x - ex - 0.5, y - ey - 0.5, x + ex + 0.5, y + ey + 0.5),
+            Rect::new(fixed(x), fixed(y), fixed(hx).max(1), fixed(hy).max(1)),
+            [fixed(radius) as u32, fixed(stroke) as u32],
+            turned << 16,
+            color,
+        );
+    }
+    /// Coverage under one pixel wide is drawn as a fainter one pixel.
+    fn thin(width: f32, color: u32) -> (f32, u32) {
+        if width >= 1.0 {
+            return (width, color);
+        }
+        let alpha = libm::roundf((color >> 24) as f32 * width.max(0.0)) as u32;
+        (1.0, color & 0x00ff_ffff | alpha << 24)
+    }
+    /// An anti-aliased line with round ends. Coordinates and width are logical
+    /// units and may be fractional.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: u32) {
+        let (Some(a), Some(b)) = (self.pixel(from), self.pixel(to)) else {
+            return;
+        };
+        let (width, color) = Self::thin(width * self.density as f32, color);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let half = width * 0.5;
+        self.turned_box(
+            ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5),
+            (libm::sqrtf(dx * dx + dy * dy) * 0.5 + half, half),
+            half,
+            0.0,
+            libm::atan2f(dy, dx),
+            color,
+        );
+    }
+    /// [`Self::line`] through each point in turn. Translucent joints overlap.
+    pub fn polyline(&mut self, points: &[(f32, f32)], width: f32, color: u32) {
+        for pair in points.windows(2) {
+            self.line(pair[0], pair[1], width, color);
+        }
+    }
+    /// A filled anti-aliased circle.
+    pub fn circle(&mut self, center: (f32, f32), radius: f32, color: u32) {
+        self.ring(center, radius, f32::MAX, color);
+    }
+    /// A circle outline of `width`, inside `radius`.
+    pub fn ring(&mut self, center: (f32, f32), radius: f32, width: f32, color: u32) {
+        let Some(at) = self.pixel(center) else {
+            return;
+        };
+        let density = self.density as f32;
+        let r = radius * density;
+        let stroke = (width * density).min(SHAPE_LIMIT);
+        self.turned_box(at, (r, r), r, stroke, 0.0, color);
+    }
+    /// A filled rectangle about `center`, with corners rounded by `radius` and
+    /// turned by `angle` radians clockwise.
+    pub fn round_rect(
+        &mut self,
+        center: (f32, f32),
+        size: (f32, f32),
+        radius: f32,
+        angle: f32,
+        color: u32,
+    ) {
+        self.round_rect_outline(center, size, radius, angle, f32::MAX, color);
+    }
+    /// The outline of [`Self::round_rect`], `width` wide and inside its edge.
+    pub fn round_rect_outline(
+        &mut self,
+        center: (f32, f32),
+        size: (f32, f32),
+        radius: f32,
+        angle: f32,
+        width: f32,
+        color: u32,
+    ) {
+        let Some(at) = self.pixel(center) else {
+            return;
+        };
+        let density = self.density as f32;
+        let half = (size.0 * density * 0.5, size.1 * density * 0.5);
+        let stroke = (width * density).min(SHAPE_LIMIT);
+        self.turned_box(at, half, radius * density, stroke, angle, color);
+    }
+    /// A filled anti-aliased triangle. Either winding.
+    pub fn triangle(&mut self, corners: [(f32, f32); 3], color: u32) {
+        self.fan_part(corners, 0b111, color);
+    }
+    /// A filled convex polygon with anti-aliased outer edges.
+    pub fn polygon(&mut self, points: &[(f32, f32)], color: u32) {
+        for i in 1..points.len().saturating_sub(1) {
+            let first = u32::from(i == 1);
+            let last = u32::from(i + 2 == points.len()) << 2;
+            self.fan_part(
+                [points[0], points[i], points[i + 1]],
+                first | 0b010 | last,
+                color,
+            );
+        }
+    }
+    /// Edge bit `n` anti-aliases the side from corner `n` to the next.
+    fn fan_part(&mut self, corners: [(f32, f32); 3], mut edges: u32, color: u32) {
+        let (Some(a), Some(mut b), Some(mut c)) = (
+            self.pixel(corners[0]),
+            self.pixel(corners[1]),
+            self.pixel(corners[2]),
+        ) else {
+            return;
+        };
+        let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if area == 0.0 {
+            return;
+        }
+        if area < 0.0 {
+            // Swapping two corners also swaps the edges that touch the first.
+            core::mem::swap(&mut b, &mut c);
+            edges = edges & 0b010 | (edges & 1) << 2 | (edges >> 2) & 1;
+        }
+        let fixed = |v: f32| libm::roundf(v * SHAPE_UNIT) as i32;
+        let low = |p: f32, q: f32, r: f32| p.min(q).min(r) - 0.5;
+        let high = |p: f32, q: f32, r: f32| p.max(q).max(r) + 0.5;
+        self.solid_shape(
+            covering(
+                low(a.0, b.0, c.0),
+                low(a.1, b.1, c.1),
+                high(a.0, b.0, c.0),
+                high(a.1, b.1, c.1),
+            ),
+            Rect::new(fixed(a.0), fixed(a.1), fixed(b.0), fixed(b.1)),
+            [fixed(c.0) as u32, fixed(c.1) as u32],
+            TRIANGLE | edges << 16,
+            color,
+        );
     }
     pub fn image(&mut self, texture: Texture<'tex>, dest: Rect) {
         self.sprite(texture, texture.bounds(), dest, WHITE, Flip::None);
@@ -765,6 +1106,68 @@ mod font;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shapes_cover_what_they_describe() {
+        let mut canvas = Canvas::new(64, 64).unwrap();
+        canvas.paint(|d| {
+            d.circle((16.0, 16.0), 8.0, WHITE);
+            d.ring((48.0, 16.0), 8.0, 2.0, WHITE);
+            d.line((4.0, 40.0), (60.0, 40.0), 4.0, WHITE);
+            d.round_rect((16.0, 54.0), (10.0, 6.0), 0.0, 0.0, WHITE);
+            d.line((0.0, 0.0), (f32::NAN, 1.0), 4.0, WHITE);
+            d.circle((10.0, 10.0), -1.0, WHITE);
+        });
+        let at = |x: usize, y: usize| canvas.pixels()[y * 64 + x];
+        assert_eq!((at(16, 16), at(16, 26)), (WHITE, 0));
+        assert_eq!((at(48, 16), at(48, 9)), (0, WHITE));
+        assert_eq!((at(30, 39), at(30, 44)), (WHITE, 0));
+        assert_eq!((at(11, 51), at(20, 56), at(21, 56)), (WHITE, WHITE, 0));
+    }
+    #[test]
+    fn polygon_halves_leave_no_seam() {
+        let mut canvas = Canvas::new(32, 32).unwrap();
+        let half = rgba(255, 255, 255, 128);
+        canvas.paint(|d| d.polygon(&[(2.0, 2.0), (30.0, 2.0), (30.0, 30.0), (2.0, 30.0)], half));
+        // Every inside pixel is drawn exactly once, the diagonal included.
+        for y in 3..29 {
+            for x in 3..29 {
+                assert_eq!(canvas.pixels()[y * 32 + x], half, "{x},{y}");
+            }
+        }
+    }
+    #[test]
+    fn an_unturned_sprite_is_a_sprite_and_a_turned_one_is_culled_by_its_bounds() {
+        let bytes = [255u8; 4 * 4];
+        let tex = Texture::new(2, 2, &bytes).unwrap();
+        let draw = |turn: f32, dest: Rect| {
+            let mut canvas = Canvas::new(16, 16).unwrap();
+            let count = canvas.paint(|d| {
+                d.sprite_rotated(
+                    tex,
+                    tex.bounds(),
+                    dest,
+                    turn,
+                    (10.0, 1.0),
+                    WHITE,
+                    Flip::None,
+                );
+            });
+            (count, canvas.pixels().to_vec())
+        };
+        let mut plain = Canvas::new(16, 16).unwrap();
+        plain.paint(|d| d.image(tex, Rect::new(2, 3, 20, 2)));
+        assert_eq!(draw(0.0, Rect::new(2, 3, 20, 2)).1, plain.pixels());
+        assert_eq!(
+            draw(core::f32::consts::TAU, Rect::new(2, 3, 20, 2)).1,
+            plain.pixels()
+        );
+        // Below the canvas until it stands up about its middle.
+        let below = Rect::new(-2, 20, 20, 2);
+        assert_eq!(draw(0.0, below).0, 0);
+        let (count, pixels) = draw(core::f32::consts::FRAC_PI_2, below);
+        assert_eq!(count, 1);
+        assert!(pixels.iter().any(|&p| p == WHITE));
+    }
     #[test]
     fn deferred_canvas_rasterizes_to_the_immediate_picture() {
         let bytes = [255, 0, 0, 128, 0, 255, 0, 255];
@@ -913,6 +1316,35 @@ mod tests {
             [rgb(0x0000ff), rgb(0x00ff00), rgb(0xff0000), rgb(0x0000ff)]
         );
         assert!(canvas.pixels()[4..].iter().all(|&c| c == rgb(0x0000ff)));
+    }
+    #[test]
+    fn additive_adds_light_in_draw_order() {
+        let bytes = [200, 100, 0, 255];
+        let tex = Texture::new(1, 1, &bytes).unwrap();
+        let draw = |canvas: &mut Canvas| {
+            canvas.clear(rgb(0x102030));
+            canvas.paint(|d| {
+                d.additive(|d| {
+                    d.fill(0, 0, 4, 1, rgba(255, 255, 255, 51));
+                    d.additive(|_| {});
+                    d.image(tex, Rect::new(1, 0, 3, 1));
+                });
+                // Drawing over again afterwards covers the light.
+                d.fill(2, 0, 1, 1, rgb(0x010203));
+                d.additive(|d| d.fill(3, 0, 1, 1, WHITE));
+            });
+        };
+        let mut immediate = Canvas::new(4, 1).unwrap();
+        draw(&mut immediate);
+        assert_eq!(
+            immediate.pixels(),
+            [rgb(0x435363), rgb(0xffb763), rgb(0x010203), WHITE]
+        );
+        let mut deferred = Canvas::new(4, 1).unwrap();
+        deferred.set_deferred(true);
+        draw(&mut deferred);
+        deferred.rasterize();
+        assert_eq!(deferred.pixels(), immediate.pixels());
     }
     #[test]
     fn masks_text_atlas_and_alpha() {

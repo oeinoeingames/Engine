@@ -16,6 +16,9 @@ wgpu = { version = "31", default-features = false, features = ["std", "metal", "
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 
+[dev-dependencies]
+engine = { path = "../../crates/engine", default-features = false, features = ["std"] }
+
 [profile.dev]
 opt-level = 1
 

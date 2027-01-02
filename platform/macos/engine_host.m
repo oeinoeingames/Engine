@@ -223,6 +223,52 @@ static int32_t run_offscreen(const EngineApp *app, const EngineOptions *options,
 // Main-thread only, and set only while an interactive game update is running.
 static __weak MacGameView *cursorUpdateView;
 
+// The view being updated, for display queries (also set in device tests).
+static __weak MacGameView *displayView;
+
+void engine_host_window_pixels(uint32_t *width, uint32_t *height) {
+    MacGameView *view = NSThread.isMainThread ? displayView : nil;
+    NSSize size = view ? [view convertSizeToBacking:view.bounds.size] : NSZeroSize;
+    *width = (uint32_t)round(size.width);
+    *height = (uint32_t)round(size.height);
+}
+
+uint32_t engine_host_display_modes(uint32_t *pairs, uint32_t capacity) {
+    MacGameView *view = NSThread.isMainThread ? displayView : nil;
+    NSScreen *screen = view.window.screen ?: (view ? NSScreen.mainScreen : nil);
+    if (!screen || !pairs || !capacity) return 0;
+    CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    NSDictionary *all = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES};
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)all);
+    if (!modes) return 0;
+    const uint32_t panelMode = 0x02000000; // kDisplayModeNativeFlag
+    size_t nativeW = 0, nativeH = 0;
+    BOOL flagged = NO;
+    uint32_t count = 1;
+    for (CFIndex i = 0; i < CFArrayGetCount(modes); ++i) {
+        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+        size_t w = CGDisplayModeGetPixelWidth(mode), h = CGDisplayModeGetPixelHeight(mode);
+        BOOL panel = (CGDisplayModeGetIOFlags(mode) & panelMode) != 0;
+        if ((panel && !flagged) || (panel == flagged && w * h > nativeW * nativeH)) {
+            nativeW = w;
+            nativeH = h;
+            flagged = panel;
+        }
+        BOOL seen = NO;
+        for (uint32_t k = 1; k < count && !seen; ++k) seen = pairs[2 * k] == w && pairs[2 * k + 1] == h;
+        if (!seen && count < capacity) {
+            pairs[2 * count] = (uint32_t)w;
+            pairs[2 * count + 1] = (uint32_t)h;
+            ++count;
+        }
+    }
+    CFRelease(modes);
+    if (!nativeW) return 0;
+    pairs[0] = (uint32_t)nativeW;
+    pairs[1] = (uint32_t)nativeH;
+    return count;
+}
+
 void engine_host_set_cursor(uint32_t cursor) {
     if (NSThread.isMainThread) [cursorUpdateView setGameCursorStyle:cursor];
 }
@@ -980,8 +1026,11 @@ static BOOL physical_modifier_down(uint8_t usage, NSEventModifierFlags flags) {
         uint64_t start = mac_now_ns(_clock);
         MacGameView *previousCursorView = cursorUpdateView;
         cursorUpdateView = _options->offscreen ? nil : _view;
+        MacGameView *previousDisplayView = displayView;
+        displayView = _view;
         int32_t result = _app->update(_app->game, start, _events, count, drawable != nil, &frame);
         cursorUpdateView = previousCursorView;
+        displayView = previousDisplayView;
         uint64_t updateNS = sample ? mac_now_ns(_clock) - start : 0;
         if (result <= 0 || _quitRequested) {
             [self stopWithResult:MIN(result, 0)];

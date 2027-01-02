@@ -1,5 +1,6 @@
 #include "quads.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,13 +11,14 @@ enum {
     TABLE_SIZE = 8192,           /* power of two */
     TABLE_LIMIT = TABLE_SIZE / 2,
     MAX_QUADS = 1 << 20,
+    LARGE_BYTES = 256 * 1024 * 1024, /* beyond this, unused large images go */
 };
 
 typedef struct Instance {
     int32_t shown[4]; /* x0 y0 x1 y1 after clipping */
     /* A negative source size mirrors. */
     int32_t dest[4], source[4];
-    uint32_t tint, reserved;
+    uint32_t tint, flags; /* see shaders/quad.frag */
 } Instance;
 
 typedef struct Image {
@@ -170,7 +172,30 @@ static bool place(SwitchQuads *quads, const EngineQuad *quad, uint64_t key, uint
     return true;
 }
 
-/* A texture of its own for a large image, replacing the least recently used. */
+static void drop_large(SwitchQuads *quads, Large *large) {
+    release(quads, &large->image.memory);
+    *large = (Large){0};
+}
+
+/* Release the least recently used large images that this frame does not draw,
+   until no more than limit bytes of them remain. */
+static void trim_large(SwitchQuads *quads, uint64_t frame, uint64_t limit) {
+    for (;;) {
+        uint64_t bytes = 0;
+        Large *oldest = NULL;
+        for (int i = 0; i < LARGE_COUNT; ++i) {
+            Large *large = &quads->large[i];
+            if (!large->image.memory) continue;
+            bytes += dkMemBlockGetSize(large->image.memory);
+            if (large->frame != frame && (!oldest || large->frame < oldest->frame)) oldest = large;
+        }
+        if (bytes <= limit || !oldest) return;
+        drop_large(quads, oldest);
+    }
+}
+
+/* A texture of its own for a large image, replacing the least recently used.
+   -1 when every place is drawn by this frame or there is no memory. */
 static int place_large(SwitchQuads *quads, const EngineQuad *quad, uint64_t key, uint32_t revision,
                        uint64_t frame) {
     int found = -1, oldest = -1;
@@ -186,7 +211,14 @@ static int place_large(SwitchQuads *quads, const EngineQuad *quad, uint64_t key,
     bool stale = found < 0 || large->revision != revision ||
                  large->image.width != quad->pitch || large->image.height != quad->height;
     if (stale) {
-        if (!resize_image(quads, &large->image, quad->pitch, quad->height)) return -1;
+        large->frame = frame; /* keeps trim_large off this place */
+        if (!resize_image(quads, &large->image, quad->pitch, quad->height)) {
+            trim_large(quads, frame, 0);
+            if (!resize_image(quads, &large->image, quad->pitch, quad->height)) {
+                drop_large(quads, large);
+                return -1;
+            }
+        }
         queue_upload(quads, quad, &large->image.image, 0, 0);
         large->key = key;
         large->revision = revision;
@@ -197,6 +229,16 @@ static int place_large(SwitchQuads *quads, const EngineQuad *quad, uint64_t key,
 
 static int32_t lowest(int32_t a, int32_t b) { return a < b ? a : b; }
 static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
+
+/* The pixels a turned sprite can touch, as bounds() in graphics.rs. */
+static EngineRect turned_bounds(EngineRect d, uint32_t turned) {
+    float angle = (float)turned * (6.2831853f / 65536.0f);
+    float cosine = fabsf(cosf(angle)), sine = fabsf(sinf(angle));
+    float hx = d.w * 0.5f, hy = d.h * 0.5f, x = d.x + hx, y = d.y + hy;
+    float ex = cosine * hx + sine * hy, ey = sine * hx + cosine * hy;
+    int32_t x0 = (int32_t)floorf(x - ex), y0 = (int32_t)floorf(y - ey);
+    return (EngineRect){ x0, y0, (int32_t)ceilf(x + ex) - x0, (int32_t)ceilf(y + ey) - y0 };
+}
 
 /* 1 done, 0 the atlas filled up, -1 failed. */
 static const uint8_t WHITE_PIXEL[4] = {255, 255, 255, 255};
@@ -216,6 +258,12 @@ static int collect(SwitchQuads *quads, const EngineFrame *frame, uint64_t frame_
         int32_t x0 = highest(0, highest(d.x, c.x)), y0 = highest(0, highest(d.y, c.y));
         int32_t x1 = lowest((int32_t)frame->width, lowest(d.x + d.w, c.x + c.w));
         int32_t y1 = lowest((int32_t)frame->height, lowest(d.y + d.h, c.y + c.h));
+        if (quad->flags & 0x2000) {
+            const EngineRect b = turned_bounds(d, quad->flags >> 16);
+            x0 = highest(0, highest(b.x, c.x)), y0 = highest(0, highest(b.y, c.y));
+            x1 = lowest((int32_t)frame->width, lowest(b.x + b.w, c.x + c.w));
+            y1 = lowest((int32_t)frame->height, lowest(b.y + b.h, c.y + c.h));
+        }
         if (x1 <= x0 || y1 <= y0 || quad->tint >> 24 == 0) continue;
         /* A solid color is the white texel, stretched. */
         uint32_t image = 0, left = 0, top = 0;
@@ -230,12 +278,14 @@ static int collect(SwitchQuads *quads, const EngineFrame *frame, uint64_t frame_
                 if (!place(quads, quad, key, revision, &left, &top)) return 0;
             } else {
                 int large = place_large(quads, quad, key, revision, frame_index);
-                if (large < 0) return -1;
+                if (large < 0) continue; /* over the limit: leave this picture out */
                 image = 1 + (uint32_t)large;
             }
             const bool mirror_x = quad->flags & 1, mirror_y = quad->flags & 2;
-            source[0] = s.x + (int32_t)left + (mirror_x ? s.w - 1 : 0);
-            source[1] = s.y + (int32_t)top + (mirror_y ? s.h - 1 : 0);
+            /* A turned sprite samples between texels, from the far edge when mirrored. */
+            const int32_t last = (quad->flags & 0x2000) ? 0 : 1;
+            source[0] = s.x + (int32_t)left + (mirror_x ? s.w - last : 0);
+            source[1] = s.y + (int32_t)top + (mirror_y ? s.h - last : 0);
             source[2] = mirror_x ? -s.w : s.w;
             source[3] = mirror_y ? -s.h : s.h;
         }
@@ -244,12 +294,22 @@ static int collect(SwitchQuads *quads, const EngineFrame *frame, uint64_t frame_
             batch.count = 0;
         }
         if (!batch.count) batch = (Batch){ .image = image, .first = count };
-        instances[count++] = (Instance){
+        instances[count] = (Instance){
             .shown = { x0, y0, x1, y1 },
             .dest = { d.x, d.y, d.w, d.h },
             .source = { source[0], source[1], source[2], source[3] },
             .tint = quad->tint,
+            .flags = ((quad->flags & 0x400) != 0) | ((quad->flags & 0x3800) >> 10) |
+                     (quad->flags & 0xffff0000u),
         };
+        if (quad->flags & 0x800) {
+            /* The geometry travels where a sprite keeps its source and rectangle. */
+            instances[count].source[0] = s.x, instances[count].source[1] = s.y;
+            instances[count].source[2] = s.w, instances[count].source[3] = s.h;
+            instances[count].dest[0] = (int32_t)quad->pitch;
+            instances[count].dest[1] = (int32_t)quad->height;
+        }
+        ++count;
         ++batch.count;
     }
     if (batch.count) quads->batches[quads->batch_count++] = batch;
@@ -273,12 +333,16 @@ bool switch_quads_prepare(SwitchQuads *quads, const EngineFrame *frame, uint64_t
     int result = collect(quads, frame, frame_index);
     if (result == 0) {
         forget(quads);
+        /* The uploads queued so far are discarded, so queue these again. */
+        for (int i = 0; i < LARGE_COUNT; ++i)
+            if (quads->large[i].frame == frame_index) quads->large[i].key = 0;
         result = collect(quads, frame, frame_index);
     }
     if (result != 1) {
         forget(quads);
         return false;
     }
+    trim_large(quads, frame_index, LARGE_BYTES);
     uint64_t total = 0;
     for (uint32_t i = 0; i < quads->upload_count; ++i) {
         Upload *upload = &quads->uploads[i];
@@ -332,6 +396,7 @@ void switch_quads_draw(SwitchQuads *quads, DkCmdBuf commands, unsigned first_slo
         { .offset = offsetof(Instance, dest), .size = DkVtxAttribSize_4x32, .type = DkVtxAttribType_Sint },
         { .offset = offsetof(Instance, source), .size = DkVtxAttribSize_4x32, .type = DkVtxAttribType_Sint },
         { .offset = offsetof(Instance, tint), .size = DkVtxAttribSize_1x32, .type = DkVtxAttribType_Uint },
+        { .offset = offsetof(Instance, flags), .size = DkVtxAttribSize_1x32, .type = DkVtxAttribType_Uint },
     };
     const DkVtxBufferState buffer = { .stride = sizeof(Instance), .divisor = 1 };
     const DkShader *shaders[] = { quads->vertex, quads->fragment };

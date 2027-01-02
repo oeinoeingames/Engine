@@ -89,8 +89,8 @@ pub trait Game {
     fn pointer_captured(&self) -> bool {
         true
     }
-    /// Set a live macOS or Windows game's internal render extent. Supported
-    /// sizes are documented on `Application::render_resolution`.
+    /// Set a live macOS or Windows game's internal render extent. Sizes and
+    /// canvas shape are documented on `Application::render_resolution`.
     fn render_resolution(&self) -> Option<(u32, u32)> {
         None
     }

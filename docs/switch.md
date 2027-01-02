@@ -43,7 +43,7 @@ python3 scripts/inspect_nro.py dist
 | UIGallery | 방향키나 스틱으로 선택하고 A로 바꾼다. 휴대 모드에서는 화면의 버튼을 터치할 수 있다. |
 | LANRooms | UDP 멀티캐스트로 공개한 방을 열고 목록에서 접속하는 예제 |
 
-일반판에서 왼쪽·위·X·A로 노트를 입력한다. +는 확인, −는 일시정지, ZR은 무대 전환, ZL은 가림벽, B는 뒤로 가기, L+R은 종료다. 기본 예제의 최고 점수는 [Storage](storage.md)의 `score` 키에 저장한다. `sdmc:/switch/relay/night-relay.0`과 `.1`이 두 세대이며 다른 제목과 채보는 `relay-<슬롯>` 이름으로 구별한다. 처음 열 때 이전 `.save`가 있으면 이어서 읽는다.
+일반판에서 왼쪽·위·X·A로 노트를 입력한다. +는 확인, −는 일시정지, ZR은 무대 전환, ZL은 가림벽, B는 뒤로 가기, L+R은 종료다. 물리 입력(`physical_input`)을 쓰는 게임에는 L+R 종료가 없고 L·R이 게임에 그대로 전달되며, HOME으로 닫는다. 기본 예제의 최고 점수는 [Storage](storage.md)의 `score` 키에 저장한다. `sdmc:/switch/relay/night-relay.0`과 `.1`이 두 세대이며 다른 제목과 채보는 `relay-<슬롯>` 이름으로 구별한다. 처음 열 때 이전 `.save`가 있으면 이어서 읽는다.
 
 SDK 게임에서 `Game::physical_input()`을 켜면 휴대 모드 또는 첫 번째 컨트롤러의 버튼과 양쪽 스틱을 액션에 바인딩할 수 있다. 버튼 이름은 위치를 뜻하므로 Switch의 B·A·Y·X가 각각 South·East·West·North에 대응한다. ZL과 ZR은 누름 여부를 0과 최댓값으로 전달한다.
 

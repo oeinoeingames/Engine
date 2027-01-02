@@ -273,6 +273,29 @@ static void test_quads(NSString *directory) {
     // Gamma-space over: 255*0.5 + {255,0,0}*0.5 per channel.
     assert(abs((int)blend.r - 255) <= 1 && abs((int)blend.g - 128) <= 2 && abs((int)blend.b - 128) <= 2);
     assert(through.r == 255 && through.g == 0 && through.b == 0);
+
+    // Additive light: half-alpha blue over red gives magenta, an opaque quad
+    // drawn afterwards covers it, and the image adds its texels.
+    static const EngineQuad light[] = {
+        {.dest = {0, 0, 2, 2}, .clip = {0, 0, 2, 2}, .tint = 0xff0000ffu},
+        {.dest = {0, 0, 2, 2}, .clip = {0, 0, 2, 2}, .tint = 0x80ff0000u, .flags = 0x400},
+        {.dest = {1, 0, 1, 1}, .clip = {0, 0, 2, 2}, .tint = 0xff00ff00u},
+        {.pixels = Overlay, .pitch = 2, .height = 2, .tint = 0xffffffffu, .flags = 0x400,
+         .source = {0, 1, 1, 1}, .dest = {1, 1, 1, 1}, .clip = {0, 0, 2, 2}},
+    };
+    path = capture((TestRun){.quads = light, .quadCount = 4, .quadW = 2, .quadH = 2, .stop = YES},
+                   directory, @"additive.png");
+    read_pixels(path, pixels);
+    Pixel lit = pixels[10][10], covered = pixels[10][100], corner = pixels[60][10];
+    Pixel sprite = pixels[60][100];
+    printf("additive samples: (%u,%u,%u) (%u,%u,%u) (%u,%u,%u) (%u,%u,%u)\n",
+           lit.r, lit.g, lit.b, covered.r, covered.g, covered.b, corner.r, corner.g, corner.b,
+           sprite.r, sprite.g, sprite.b);
+    assert(lit.r == 255 && lit.g == 0 && abs((int)lit.b - 128) <= 1);
+    assert(covered.r == 0 && covered.g == 255 && covered.b == 0);
+    /* The bottom-left texel is half-alpha white. */
+    assert(sprite.r == 255 && abs((int)sprite.g - 128) <= 2 && sprite.b == 255);
+    assert(corner.r == 255 && corner.g == 0 && abs((int)corner.b - 128) <= 1);
 }
 
 static void test_shadow(NSString *shadowPath, NSString *litPath) {

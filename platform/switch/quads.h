@@ -7,7 +7,7 @@
 #include <stdbool.h>
 
 /* Consecutive image descriptors used: one atlas and the large images. */
-#define QUAD_IMAGES 7
+#define QUAD_IMAGES 65
 
 typedef struct SwitchQuads SwitchQuads;
 SwitchQuads *switch_quads_open(DkDevice device, const DkShader *vertex, const DkShader *fragment);

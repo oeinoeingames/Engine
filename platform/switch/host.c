@@ -277,6 +277,18 @@ static bool start_audio(SwitchAudio *audio) {
     return true;
 }
 
+/* Set from the game's update, applied before the next present. */
+static uint32_t render_height = 720;
+
+void engine_host_set_render_resolution(uint32_t width, uint32_t height) {
+    (void)width;
+    render_height = !height ? 720 : height < 360 ? 360 : height > 1080 ? 1080 : height;
+}
+
+int engine_host_docked(void) {
+    return appletGetOperationMode() == AppletOperationMode_Console;
+}
+
 static void enqueue(Controls *controls, EngineEvent event) {
     unsigned next = atomic_load_explicit(&controls->write, memory_order_relaxed);
     unsigned read = atomic_load_explicit(&controls->read, memory_order_acquire);
@@ -362,7 +374,6 @@ static uint32_t read_physical_pad(PhysicalPad *state, bool ui, EngineEvent *even
                    sizeof(ui_bindings) / sizeof(ui_bindings[0]) + 2 <= ENGINE_MAX_INPUTS,
                    "physical pad events fit in a host update");
     const uint32_t id = 2u << 8;
-    const u64 quit_mask = HidNpadButton_L | HidNpadButton_R;
     uint32_t count = 0;
     padUpdate(&state->pad);
     uint64_t time = now_ns();
@@ -379,8 +390,8 @@ static uint32_t read_physical_pad(PhysicalPad *state, bool ui, EngineEvent *even
         state->connected = true;
     }
     u64 buttons = padGetButtons(&state->pad);
-    if ((buttons & quit_mask) == quit_mask && (state->buttons & quit_mask) != quit_mask)
-        events[count++] = (EngineEvent){time, ENGINE_QUIT, 1};
+    // No L+R quit here: these games may hold both shoulders while playing.
+    // HOME still closes the application.
     if (ui) {
         for (size_t i = 0; i < sizeof(ui_bindings) / sizeof(ui_bindings[0]); ++i) {
             u64 mask = ui_bindings[i].buttons;
@@ -563,6 +574,7 @@ static bool collect_graphics(SwitchGraphics *graphics, Timing *timing,
 }
 
 int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, EngineStats *out) {
+    render_height = 720;
     if (out) memset(out, 0, sizeof(*out));
     if (!app || app->abi != ENGINE_ABI || app->size < sizeof(*app) || !app->update ||
         (options && options->offscreen)) return -1;
@@ -715,6 +727,10 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
             break;
         }
         if (recording) frame_sample.wait_ns = fence_wait;
+        if (!switch_graphics_resize(graphics, render_height * 16 / 9, render_height)) {
+            result = -3;
+            break;
+        }
         if (!switch_graphics_present(graphics, &frame, stats.frames,
                                      recording ? &frame_sample : NULL)) {
             result = -3;

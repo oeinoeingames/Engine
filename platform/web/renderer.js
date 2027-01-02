@@ -312,7 +312,14 @@ const linear = c => {
 const QUAD_WORDS = 22, INSTANCE_WORDS = 16;
 const ATLAS_SIDE = 2048, SMALL_SIDE = 512; // images up to SMALL_SIDE share the atlas
 const LARGE_COUNT = 64, LARGE_BYTES = 256 * 1024 * 1024; // beyond these, unused images go
-const FLIP_X = 1, FLIP_Y = 2, SOLID = 4, LARGE = 8, OPAQUE = 16;
+const FLIP_X = 1, FLIP_Y = 2, SOLID = 4, LARGE = 8, OPAQUE = 16, ADDITIVE = 32;
+const SHAPE = 64, TRIANGLE = 128, ROTATED = 256;
+const TURN = `
+vec2 turn(int flags) {
+    uint turned = uint(flags) >> 16u;
+    float angle = float(turned) * (6.2831853 / 65536.0);
+    return turned == 0u ? vec2(1.0, 0.0) : vec2(cos(angle), sin(angle));
+}`;
 const QUAD_VERTEX = HEADER + `
 layout(location = 0) in ivec4 shown; // x0 y0 x1 y1 after clipping
 layout(location = 1) in ivec4 dest;
@@ -324,16 +331,29 @@ flat out ivec4 vDest, vSource;
 flat out ivec3 vPlace;
 flat out uvec4 vTint;
 flat out ivec2 vMode; // 0 nearest, 1 bilinear, 2 box
+flat out ivec4 vShown;
+${TURN}
 int pick(int s, int d) { return s > d ? 2 : d % s == 0 ? 0 : 1; }
 void main() {
     vec2 at = vec2((gl_VertexID & 1) != 0 ? shown.z : shown.x, (gl_VertexID & 2) != 0 ? shown.w : shown.y);
+    bool box = (place.z & ${SHAPE | TRIANGLE}) == ${SHAPE};
+    if (box || (place.z & ${ROTATED}) != 0) {
+        // Only the turned rectangle, a pixel wider, so that a long diagonal
+        // does not shade its whole bounds. The fragment stage clips.
+        vec2 center = box ? vec2(source.xy) / 16.0 : vec2(dest.xy) + vec2(dest.zw) * 0.5;
+        vec2 halfSize = box ? vec2(source.zw) / 16.0 : vec2(dest.zw) * 0.5;
+        vec2 local = (vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1) * 2.0 - 1.0) * (halfSize + 1.0);
+        vec2 r = turn(place.z);
+        at = center + vec2(local.x * r.x - local.y * r.y, local.x * r.y + local.y * r.x);
+    }
+    vShown = shown;
     // Row zero of the target is the top of the canvas, as in an uploaded overlay.
     gl_Position = vec4(at / canvas * 2.0 - 1.0, 0.0, 1.0);
     vDest = dest;
     vSource = source;
     vPlace = place;
     vTint = tint;
-    vMode = (place.z & ${SOLID}) != 0 ? ivec2(0) : ivec2(pick(source.z, dest.z), pick(source.w, dest.w));
+    vMode = (place.z & ${SOLID | ROTATED}) != 0 ? ivec2(0) : ivec2(pick(source.z, dest.z), pick(source.w, dest.w));
 }`;
 const QUAD_FRAGMENT = HEADER + `
 uniform sampler2D atlas, large;
@@ -341,7 +361,31 @@ flat in ivec4 vDest, vSource;
 flat in ivec3 vPlace;
 flat in uvec4 vTint;
 flat in ivec2 vMode;
+flat in ivec4 vShown;
 out vec4 color;
+${TURN}
+float boxDistance(vec2 p, vec2 halfSize, float radius, float stroke, vec2 r) {
+    vec2 local = vec2(p.x * r.x + p.y * r.y, p.y * r.x - p.x * r.y);
+    vec2 q = abs(local) - halfSize + radius;
+    float sd = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
+    return stroke > 0.0 ? max(sd, -sd - stroke) : sd;
+}
+// Coverage of the side from a to b, as Edge in core.zig.
+float edge(vec2 a, vec2 b, vec2 p, bool smoothSide) {
+    bool swapped = a.y > b.y || (a.y == b.y && a.x > b.x);
+    vec2 start = swapped ? b : a, d = (swapped ? a : b) - start;
+    float e = (swapped ? -1.0 : 1.0) * (d.x * (p.y - start.y) - d.y * (p.x - start.x));
+    if (smoothSide) {
+        float len = length(d);
+        return clamp(0.5 + e * (len > 0.0 ? 1.0 / (len * 16.0) : 0.0), 0.0, 1.0);
+    }
+    bool owns = b.y < a.y || (b.y == a.y && b.x > a.x);
+    return e > 0.0 || (e == 0.0 && owns) ? 1.0 : 0.0;
+}
+uvec4 covered(uvec4 c, float coverage) {
+    uint part = uint(clamp(coverage, 0.0, 1.0) * 255.0 + 0.5);
+    return uvec4(c.rgb, (c.a * part + 127u) / 255u);
+}
 
 uvec4 fetch(int x, int y) {
     ivec2 at = vSource.xy + vPlace.xy + ivec2(x, y);
@@ -418,17 +462,72 @@ uvec4 sampled(ivec2 off) {
     vec4 v = vec4(sum.rgb / sum.a, sum.a);
     return uvec4(min(v + 0.5, 255.0));
 }
+// A turned sprite: bilinear, edges clamped to the source, as drawRotated.
+uvec4 turnedSample(vec2 off) {
+    ivec2 s = vSource.zw;
+    vec2 uv_ = off / vec2(vDest.zw) * vec2(s) - 0.5, last = vec2(s - 1);
+    if ((vPlace.z & ${FLIP_X}) != 0) uv_.x = last.x - uv_.x;
+    if ((vPlace.z & ${FLIP_Y}) != 0) uv_.y = last.y - uv_.y;
+    uv_ = clamp(uv_, vec2(0.0), last);
+    ivec2 low = ivec2(uv_), high = min(low + 1, s - 1);
+    vec2 f = uv_ - vec2(low);
+    uvec4 a = fetch(low.x, low.y), b = fetch(high.x, low.y), c = fetch(low.x, high.y), e = fetch(high.x, high.y);
+    if (a == b && a == c && a == e) return a;
+    float wa = float(a.a) * (1.0 - f.x) * (1.0 - f.y), wb = float(b.a) * f.x * (1.0 - f.y);
+    float wc = float(c.a) * (1.0 - f.x) * f.y, we = float(e.a) * f.x * f.y;
+    float alpha = wa + wb + wc + we;
+    if (alpha <= 0.0) return uvec4(0u);
+    vec3 rgb = (vec3(a.rgb) * wa + vec3(b.rgb) * wb + vec3(c.rgb) * wc + vec3(e.rgb) * we) / alpha;
+    return uvec4(min(vec4(rgb, alpha) + 0.5, 255.0));
+}
 void main() {
     uvec4 c = vTint;
-    if ((vPlace.z & ${SOLID}) == 0) {
+    vec2 pixel = gl_FragCoord.xy;
+    if ((vPlace.z & ${SHAPE | ROTATED}) != 0 &&
+        (any(lessThan(pixel, vec2(vShown.xy))) || any(greaterThanEqual(pixel, vec2(vShown.zw))))) discard;
+    if ((vPlace.z & ${SHAPE}) != 0) {
+        float coverage = 1.0;
+        if ((vPlace.z & ${TRIANGLE}) != 0) {
+            vec2 a = vec2(vSource.xy), b = vec2(vSource.zw), third = vec2(vDest.xy);
+            vec2 p = floor(pixel) * 16.0 + 8.0;
+            uint mask = uint(vPlace.z) >> 16u;
+            coverage = min(min(edge(a, b, p, (mask & 1u) != 0u), edge(b, third, p, (mask & 2u) != 0u)),
+                           edge(third, a, p, (mask & 4u) != 0u));
+        } else {
+            coverage = clamp(0.5 - boxDistance(pixel - vec2(vSource.xy) / 16.0, vec2(vSource.zw) / 16.0,
+                float(vDest.x) / 16.0, float(vDest.y) / 16.0, turn(vPlace.z)), 0.0, 1.0);
+        }
+        if (coverage <= 0.0) discard;
+        c = covered(c, coverage);
+    } else if ((vPlace.z & ${ROTATED}) != 0) {
+        vec2 halfSize = vec2(vDest.zw) * 0.5, p = pixel - vec2(vDest.xy) - halfSize, r = turn(vPlace.z);
+        float coverage = clamp(0.5 - boxDistance(p, halfSize, 0.0, 0.0, r), 0.0, 1.0);
+        if (coverage <= 0.0) discard;
+        c = turnedSample(vec2(p.x * r.x + p.y * r.y, p.y * r.x - p.x * r.y) + halfSize);
+        if (vTint != uvec4(255u)) c = (c * vTint + 127u) / 255u;
+        if (coverage < 1.0) c = covered(c, coverage);
+    } else if ((vPlace.z & ${SOLID}) == 0) {
         c = sampled(ivec2(gl_FragCoord.xy) - vDest.xy);
         if (vTint != uvec4(255u)) c = (c * vTint + 127u) / 255u;
     }
-    color = vec4(c) / 255.0;
+    // Premultiplied. No coverage leaves the target in place: (SrcAlpha, One).
+    vec4 v = vec4(c) / 255.0;
+    color = vec4(v.rgb * v.a, (vPlace.z & ${ADDITIVE}) != 0 ? 0.0 : v.a);
 }`;
-// The quads target holds premultiplied colour. The overlay blend wants straight.
-const QUAD_OVERLAY = OVERLAY.replace('vec4 c = texture(source, uv);',
-    'vec4 c = texture(source, uv);\n    if (c.a > 0.0) c.rgb = min(c.rgb / c.a, 1.0);');
+// The quads target holds premultiplied colour, and colour beyond its coverage is
+// added light. Both are linearized, and the result stays premultiplied.
+const QUAD_OVERLAY = HEADER + `
+uniform sampler2D source;
+in vec2 uv;
+out vec4 color;
+vec3 toLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), vec3(greaterThan(c, vec3(0.04045))));
+}
+void main() {
+    vec4 c = texture(source, uv);
+    vec3 covered = c.a > 0.0 ? min(c.rgb / c.a, 1.0) : vec3(0.0);
+    color = vec4(toLinear(covered) * c.a + toLinear(max(c.rgb - c.a, 0.0)), c.a);
+}`;
 
 class Quads {
     constructor(renderer) {
@@ -530,8 +629,19 @@ class Quads {
             const cx = words[q + 16], cy = words[q + 17];
             const x0 = Math.max(0, dx, cx), y0 = Math.max(0, dy, cy);
             const x1 = Math.min(width, dx + dw, cx + words[q + 18]), y1 = Math.min(height, dy + dh, cy + words[q + 19]);
-            const tint = words[q + 7];
-            if (x1 <= x0 || y1 <= y0 || tint >>> 24 === 0) continue;
+            const tint = words[q + 7], bits = words[q + 20];
+            let sx0 = x0, sy0 = y0, sx1 = x1, sy1 = y1;
+            if (bits & 0x2000) {
+                // The pixels a turned sprite can touch, as bounds() in graphics.rs.
+                const angle = (bits >>> 16) * (6.2831853 / 65536);
+                const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+                const hx = dw / 2, hy = dh / 2, ex = cos * hx + sin * hy, ey = sin * hx + cos * hy;
+                sx0 = Math.max(0, cx, Math.floor(dx + hx - ex));
+                sy0 = Math.max(0, cy, Math.floor(dy + hy - ey));
+                sx1 = Math.min(width, cx + words[q + 18], Math.ceil(dx + hx + ex));
+                sy1 = Math.min(height, cy + words[q + 19], Math.ceil(dy + hy + ey));
+            }
+            if (sx1 <= sx0 || sy1 <= sy0 || tint >>> 24 === 0) continue;
             const pixels = words[q] >>> 0;
             let flags = SOLID, place = null, texture = null;
             const sw = words[q + 10], sh = words[q + 11];
@@ -559,8 +669,19 @@ class Quads {
                     this.upload(texture ?? this.atlas, place.x, place.y, w, h, memory, pixels);
                     place.revision = revision;
                 }
-                if (words[q + 20] & 0x200 && !(flags & (FLIP_X | FLIP_Y)) && tint === -1 && sw <= 4096 && x1 - x0 <= 4096)
+                if ((words[q + 20] & 0x2600) === 0x200 && !(flags & (FLIP_X | FLIP_Y)) && tint === -1 && sw <= 4096 && x1 - x0 <= 4096)
                     flags |= OPAQUE;
+            }
+            if (words[q + 20] & 0x400) flags |= ADDITIVE;
+            // The angle or the edge mask keeps the upper bits.
+            flags |= bits & 0xffff0000;
+            if (bits & 0x2000) flags |= ROTATED;
+            let ex = dx, ey = dy, ew = dw, eh = dh, u = words[q + 8], v = words[q + 9];
+            if (bits & 0x800) {
+                flags |= SHAPE;
+                if (bits & 0x1000) flags |= TRIANGLE;
+                // A shape has no image: these carry the rest of its geometry.
+                ex = words[q + 5], ey = words[q + 6], ew = eh = 0;
             }
             // Only a change of own texture starts another draw call.
             if (!batch || (texture && batch.texture && batch.texture !== texture)) {
@@ -568,7 +689,7 @@ class Quads {
                 batches.push(batch);
             }
             batch.texture ??= texture;
-            out.set([x0, y0, x1, y1, dx, dy, dw, dh, words[q + 8], words[q + 9], sw, sh,
+            out.set([sx0, sy0, sx1, sy1, ex, ey, ew, eh, u, v, sw, sh,
                 place?.x ?? 0, place?.y ?? 0, flags, tint], n * INSTANCE_WORDS);
             ++batch.count;
             ++n;
@@ -605,7 +726,7 @@ class Quads {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
         gl.bufferData(gl.ARRAY_BUFFER, this.instances.subarray(0, this.used * INSTANCE_WORDS), gl.STREAM_DRAW);
         gl.enable(gl.BLEND);
-        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         this.renderer.bind(0, this.atlas);
         const stride = INSTANCE_WORDS * 4;
         for (const batch of this.batches) {
@@ -903,7 +1024,8 @@ class Renderer {
                 gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, o.width, o.height, gl.RGBA, gl.UNSIGNED_BYTE, o.pixels);
             }
             gl.enable(gl.BLEND);
-            gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.blendFuncSeparate(frame.quads ? gl.ONE : gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA,
+                                 gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
             const [name, fragment] = frame.quads ? ['quads overlay', QUAD_OVERLAY] : ['overlay', OVERLAY];
             this.fullscreen(name, fragment, this.overlay, output.fbo, [0, 0, width, height], -1);
             gl.disable(gl.BLEND);

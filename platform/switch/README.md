@@ -2,7 +2,19 @@
 
 See the [build and hardware checklist](../../docs/switch.md) for the complete CLI flow.
 
-The libnx host calls the shared Rust game's `engine_main`. It presents at 1280 × 720 using deko3d with an optional Cook–Torrance world pass, a depth-map shadow pass, and straight-alpha sRGB UI compositing with nearest sampling. The 48 kHz stereo audout worker clips and converts the game's floating-point PCM to signed 16-bit samples. Input polling runs on its own thread using the same monotonic clock as the application and audio timestamps.
+The libnx host calls the shared Rust game's `engine_main`. It presents at 1280 × 720 (or the size the game asks for, see below) using deko3d with an optional Cook–Torrance world pass, a depth-map shadow pass, and straight-alpha sRGB UI compositing with nearest sampling. The 48 kHz stereo audout worker clips and converts the game's floating-point PCM to signed 16-bit samples. Input polling runs on its own thread using the same monotonic clock as the application and audio timestamps.
+
+## Handheld and dock resolution
+
+`engine::host::docked()` reports the dock (`None` off Switch). A game picks a size for each mode with `engine::display::DockProfile` and returns it from `render_resolution`:
+
+```rust
+fn render_resolution(&self) -> Option<(u32, u32)> {
+    self.profile.current() // DockProfile { auto: true, handheld: (960, 540), docked: (1280, 720) }
+}
+```
+
+With `auto` off the `handheld` size is used in both modes. The host recreates the swapchain when the height changes, up to 1080; the width is always 16:9. The 3D pass stays at 720 or below and is scaled up, while 2D draws at the output size.
 
 ## Build
 
@@ -42,7 +54,7 @@ The smoke target builds `platform/switch/night-relay-smoke.nro` from a C game en
 | B | Back |
 | ZR | Toggle stage mode |
 | ZL | Toggle occluding wall |
-| L + R | Quit |
+| L + R | Quit (not for physical-input games, which get L and R themselves; use HOME) |
 
 The host emits suspend and resume events around focus loss or a system resume notification. It stops the audio thread before delivering suspend and starts a new playback queue after resume. Bundled game saves go to `sdmc:/switch/night-relay.save` using a flushed temporary file. Other game and chart combinations use a hashed slot. The previous save can be recovered from a sibling backup if a replacement is interrupted.
 

@@ -10,6 +10,7 @@
 #include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "audio.h"
 
 #define NS_PER_SECOND UINT64_C(1000000000)
@@ -305,7 +306,14 @@ static unsigned __stdcall audio_worker(void *context) {
     WindowsAudio *audio = context;
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (SUCCEEDED(hr)) {
-        hr = recover_output(audio, run_device);
+        /* RELAY_AUDIO=silent runs the mixer on the clock alone and never opens
+           an endpoint, so device tests need no speakers. */
+        const char *choice = getenv("RELAY_AUDIO");
+        if (choice && strcmp(choice, "silent") == 0) {
+            do hr = render_without_device(audio); while (hr == S_FALSE);
+        } else {
+            hr = recover_output(audio, run_device);
+        }
         CoUninitialize();
     }
     if (FAILED(hr)) {

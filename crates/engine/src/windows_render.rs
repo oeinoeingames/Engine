@@ -1,5 +1,5 @@
 use super::{Frame, FrameSample, RawOptions, Stats};
-use crate::windows_gpu::{Backend, FrameExtent, WindowsGpu};
+use crate::windows_gpu::{Backend, FrameExtent, QuadFrame, WindowsGpu};
 #[cfg(feature = "3d")]
 use crate::windows_world::{WorldEnvironment, WorldFrame, WorldMaps};
 use core::ffi::{c_void, CStr};
@@ -22,6 +22,9 @@ impl Renderer {
     // A non-null HWND belongs to the host and must remain alive on this thread.
     unsafe fn new(hwnd: *mut c_void, options: &RawOptions) -> Result<Self, String> {
         let len = rgba_len(options.width, options.height)?;
+        // Offscreen runs draw in software, which matches on every machine.
+        // Naming a backend draws them on the adapter instead, with no display.
+        let requested = env::var_os("RELAY_GRAPHICS_BACKEND").is_some();
         let backend = match env::var("RELAY_GRAPHICS_BACKEND") {
             Ok(value) => match value.to_ascii_lowercase().as_str() {
                 "auto" => Backend::Auto,
@@ -32,7 +35,7 @@ impl Renderer {
             Err(env::VarError::NotPresent) => Backend::Auto,
             Err(error) => return Err(error.to_string()),
         };
-        let gpu = if hwnd.is_null() {
+        let gpu = if hwnd.is_null() && !requested && options.offscreen != 2 {
             None
         } else {
             Some(unsafe { WindowsGpu::new(hwnd, backend)? })
@@ -94,6 +97,12 @@ impl Renderer {
                 frame.height,
             ))
         };
+        let quads = if frame.quads.is_null() {
+            None
+        } else {
+            rgba_len(frame.width, frame.height)?;
+            Some(unsafe { slice::from_raw_parts(frame.quads, frame.quad_count as usize) })
+        };
         #[cfg(feature = "3d")]
         let world = if frame.scene.vertex_count > 0 {
             Some(unsafe { world_frame(frame, self.world.exposure_ev, self.world.view as u32)? })
@@ -109,8 +118,15 @@ impl Renderer {
             if client.contains(&0) {
                 return Ok(());
             }
-            gpu.present(
+            let quads = quads.map(|quads| QuadFrame {
+                // Safety: both types are EngineQuad.
+                quads: unsafe { slice::from_raw_parts(quads.as_ptr().cast(), quads.len()) },
+                canvas: [frame.width, frame.height],
+            });
+            // Safety: the picture's buffers are borrowed until the next callback.
+            let presented = unsafe { gpu.present(
                 overlay,
+                quads,
                 clear,
                 #[cfg(feature = "3d")]
                 world.as_ref(),
@@ -120,7 +136,8 @@ impl Renderer {
                     fit,
                 },
                 frame_index,
-            )?;
+            ) };
+            presented?;
         } else {
             self.rgba
                 .try_reserve_exact(render_len.saturating_sub(self.rgba.len()))
@@ -140,6 +157,21 @@ impl Renderer {
                     source_height as usize,
                     render,
                 );
+            }
+            if let Some(quads) = quads {
+                let [source_width, source_height] = [frame.width, frame.height];
+                if [source_width, source_height] == render {
+                    crate::graphics::rasterize_over(quads, &mut self.rgba, width, height);
+                } else {
+                    let mut layer = vec![0; rgba_len(source_width, source_height)?];
+                    crate::graphics::rasterize(quads, &mut layer, source_width, source_height);
+                    self.composite(
+                        &layer,
+                        source_width as usize,
+                        source_height as usize,
+                        render,
+                    );
+                }
             }
         }
         self.rendered_extent = Some(render);

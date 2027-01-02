@@ -13,11 +13,11 @@ pub const EFFECTS: bool = cfg!(all(
 /// Whether this host draws `Picture::quads` on the GPU instead of a
 /// CPU-rasterized overlay. A deferred canvas keeps its draw commands for such a
 /// host (see [`crate::graphics::Canvas::set_deferred`]); elsewhere it
-/// rasterizes to pixels as before. The Switch (deko3d) and macOS (Metal) hosts
-/// always consume the commands and the Windows host takes the overlay. A web
-/// page says before the game starts whether its browser can draw them.
+/// rasterizes to pixels as before. The Switch (deko3d), macOS (Metal) and
+/// Windows (wgpu) hosts always consume the commands. A web page says before the
+/// game starts whether its browser can draw them.
 pub fn gpu_quads() -> bool {
-    cfg!(any(target_os = "none", target_os = "macos"))
+    cfg!(any(target_os = "none", target_os = "macos", windows))
         || cfg!(target_family = "wasm") && WEB_QUADS.load(Ordering::Relaxed)
 }
 /// Set by `engine_web_gpu_quads` on a web page.
@@ -552,9 +552,12 @@ pub trait Application {
     fn pointer_captured(&self) -> bool {
         true
     }
-    /// Set the internal render extent of a live macOS, Windows or browser game.
-    /// `None` keeps the host default. Supported sizes are 960×540, 1280×720,
-    /// 1920×1080, 2560×1440, and 3840×2160. The host fits the image to the
+    /// Set the internal render extent of a live macOS, Windows, Switch or browser game.
+    /// `None` keeps the host default. Switch uses the height only, up to 1080
+    /// (see `crate::display::DockProfile`). Desktop hosts take 640×360 to 7680×4320,
+    /// the browser host only the 16:9 sizes of `display::resolutions(None)` it
+    /// knows. The canvas is stretched over this extent, so give it the same
+    /// shape (see `crate::display::expand`). The host fits the image to the
     /// window, and virtual captures and inactive device tests use their own extent.
     fn render_resolution(&self) -> Option<(u32, u32)> {
         None
@@ -704,6 +707,37 @@ pub struct Stats {
     target_os = "none"
 ))]
 pub use native::{run, run_profiled};
+
+/// The monitor holding the game window. Call it during an update; `None` in a
+/// browser, on Switch or without a window.
+pub fn display() -> Option<crate::display::Display> {
+    #[cfg(all(feature = "host", any(target_os = "macos", windows)))]
+    {
+        native::display()
+    }
+    #[cfg(not(all(feature = "host", any(target_os = "macos", windows))))]
+    None
+}
+
+/// Whether a Switch is in its dock. `None` on every other platform.
+pub fn docked() -> Option<bool> {
+    #[cfg(target_os = "none")]
+    {
+        Some(native::docked())
+    }
+    #[cfg(not(target_os = "none"))]
+    None
+}
+
+/// Native pixel size of the window, under the same conditions as [`display`].
+pub fn window_pixels() -> Option<(u32, u32)> {
+    #[cfg(all(feature = "host", any(target_os = "macos", windows)))]
+    {
+        native::window_pixels()
+    }
+    #[cfg(not(all(feature = "host", any(target_os = "macos", windows))))]
+    None
+}
 
 /// Returns the graphics backend selected by the last interactive Windows host on this thread.
 #[cfg(all(windows, feature = "host"))]
@@ -878,6 +912,45 @@ mod native {
         ) -> i32;
     }
 
+    #[cfg(target_os = "none")]
+    unsafe extern "C" {
+        fn engine_host_set_render_resolution(width: u32, height: u32);
+        fn engine_host_docked() -> i32;
+    }
+
+    #[cfg(target_os = "none")]
+    pub(super) fn docked() -> bool {
+        // SAFETY: a plain query of the applet's operation mode.
+        unsafe { engine_host_docked() != 0 }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    unsafe extern "C" {
+        fn engine_host_display_modes(pairs: *mut u32, capacity: u32) -> u32;
+        fn engine_host_window_pixels(width: *mut u32, height: *mut u32);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn display() -> Option<crate::display::Display> {
+        let mut pairs = [0u32; 512];
+        // SAFETY: the host writes at most the given number of pairs.
+        let count = unsafe { engine_host_display_modes(pairs.as_mut_ptr(), 256) } as usize;
+        let mut sizes = pairs.chunks_exact(2).take(count).map(|p| (p[0], p[1]));
+        let native = sizes.next()?;
+        Some(crate::display::Display {
+            native,
+            modes: sizes.collect(),
+        })
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn window_pixels() -> Option<(u32, u32)> {
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: both pointers are valid for the duration of the call.
+        unsafe { engine_host_window_pixels(&mut width, &mut height) };
+        (width != 0 && height != 0).then_some((width, height))
+    }
+
     unsafe extern "C" fn update<A: Application>(
         state: *mut c_void,
         t: u64,
@@ -913,6 +986,12 @@ mod native {
         unsafe {
             engine_host_set_cursor(app.cursor() as u32);
             engine_host_set_pointer_captured(u32::from(app.pointer_captured()));
+            let (width, height) = app.render_resolution().unwrap_or_default();
+            engine_host_set_render_resolution(width, height);
+        }
+        #[cfg(target_os = "none")]
+        // SAFETY: this callback runs synchronously on the host's main thread.
+        unsafe {
             let (width, height) = app.render_resolution().unwrap_or_default();
             engine_host_set_render_resolution(width, height);
         }

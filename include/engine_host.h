@@ -117,8 +117,16 @@ typedef struct EngineRect { int32_t x, y, w, h; } EngineRect;
 /* A rectangle of `tint` (pixels null), or the `source` part of an RGBA8
    straight-alpha image stretched to `dest` with nearest sampling and multiplied
    by `tint`. Canvas pixels, clipped to `clip`, drawn in array order with "over"
-   on the stored sRGB values. flags: 1 mirrors x, 2 mirrors y. A nonzero key
-   names the image: upload again only when revision or size changes. */
+   on the stored sRGB values. flags: 1 mirrors x, 2 mirrors y, 0x400 adds
+   light instead, (SrcAlpha, One). A nonzero key
+   names the image: upload again only when revision or size changes.
+   Flag 0x800 is an anti-aliased solid shape (no pixels): dest holds its bounds,
+   source, pitch and height its geometry in sixteenths of a pixel. A box is
+   source = centre and half size, pitch = corner radius, height = stroke width
+   (0 fills), turned by flags >> 16 in 65536ths of a turn, clockwise. With flag
+   0x1000 it is a triangle: source = two corners, (pitch, height) = the third,
+   and bits 16..18 anti-alias the sides 0-1, 1-2, 2-0.
+   Flag 0x2000 turns a sprite about the middle of dest by flags >> 16. */
 typedef struct EngineQuad {
     const uint8_t *pixels;
     uint64_t key;
@@ -156,7 +164,7 @@ typedef struct EngineFrame {
     uint32_t view_range_count, shadow_range_count;
     uint64_t fixed_key;
     /* When not null, draw these over a width x height canvas in place of rgba.
-       The Switch (deko3d), macOS (Metal) and web (WebGL2)
+       The Switch (deko3d), macOS (Metal), Windows (wgpu) and web (WebGL2)
        hosts read them. Valid until next update. */
     const EngineQuad *quads;
     uint32_t quad_count, quad_reserved;
@@ -197,12 +205,15 @@ void engine_host_set_pointer_captured(uint32_t captured);
 void engine_host_set_render_resolution(uint32_t width, uint32_t height);
 static inline int engine_host_render_resolution_valid(uint32_t width, uint32_t height) {
     return (width == 0 && height == 0) ||
-           (width == 960 && height == 540) ||
-           (width == 1280 && height == 720) ||
-           (width == 1920 && height == 1080) ||
-           (width == 2560 && height == 1440) ||
-           (width == 3840 && height == 2160);
+           (width >= 640 && width <= 7680 && height >= 360 && height <= 4320);
 }
+/* Pixel sizes of the monitor holding the window, as width,height pairs. The
+   first pair is the panel's native size. Returns the number of pairs written,
+   at most `capacity`, or 0 without a window. Update callback only. */
+uint32_t engine_host_display_modes(uint32_t *pairs, uint32_t capacity);
+/* Native pixel size of the window's drawable, or 0,0 without a window.
+   Update callback only. */
+void engine_host_window_pixels(uint32_t *width, uint32_t *height);
 typedef struct EngineRenderViewport {
     uint32_t x, y, width, height;
 } EngineRenderViewport;
@@ -224,6 +235,13 @@ static inline EngineRenderViewport engine_host_render_viewport(
     }
     return result;
 }
+#endif
+#ifdef __SWITCH__
+/* The Switch screen is 16:9, so only the height is used: 360 to 1080, and the
+   width follows. 0,0 restores 1280x720. Call it during the update callback. */
+void engine_host_set_render_resolution(uint32_t width, uint32_t height);
+/* 1 in the dock (TV output), 0 handheld or tabletop. */
+int engine_host_docked(void);
 #endif
 enum EngineHDR { ENGINE_HDR_SDR, ENGINE_HDR_AUTO, ENGINE_HDR_ON };
 enum EngineOutput { ENGINE_OUTPUT_SDR, ENGINE_OUTPUT_EDR, ENGINE_OUTPUT_FLOAT };
@@ -263,8 +281,8 @@ typedef struct EngineStats {
     float headroom, potential_headroom, peak_linear;
     uint32_t hdr_switches;
 } EngineStats;
-/* Silent video on a caller-owned clock. Implemented on macOS and Switch, call
-   from the main thread. Open returns NULL when the file cannot be decoded. */
+/* Silent video on a caller-owned clock. Implemented on macOS, Windows and Switch,
+   call from the main thread. Open returns NULL when the file cannot be decoded. */
 typedef struct EngineVideo EngineVideo;
 EngineVideo *engine_video_open(const char *path, uint32_t width, uint32_t height);
 uint64_t engine_video_duration_ns(const EngineVideo *video);
@@ -279,6 +297,14 @@ typedef struct EngineVideoStats {
 } EngineVideoStats;
 void engine_video_stats(EngineVideo *video, EngineVideoStats *stats);
 void engine_video_close(EngineVideo *video);
+/* Ogg Opus or Vorbis in memory to 48 kHz interleaved stereo float. Switch only,
+   and only when FFmpeg is linked. The bytes stay borrowed until close. */
+typedef struct EngineOgg EngineOgg;
+EngineOgg *engine_ogg_open(const uint8_t *data, size_t length);
+/* Writes up to frames stereo frames. Fewer than asked means the stream ended
+   or failed; -1 means it had already failed or nothing could be decoded. */
+int64_t engine_ogg_read(EngineOgg *ogg, float *out, size_t frames);
+void engine_ogg_close(EngineOgg *ogg);
 /* Defined by each platform. Synchronous. Stop audio callbacks before returning. */
 int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, EngineStats *stats);
 #if defined(__APPLE__)

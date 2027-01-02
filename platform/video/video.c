@@ -20,7 +20,11 @@ void engine_video_stats(EngineVideo *video, EngineVideoStats *stats) {
 #else
 #include "source.h"
 
+#ifdef _WIN32
+#include "thread_win.h"
+#else
 #include <pthread.h>
+#endif
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,9 +48,17 @@ struct EngineVideo {
 };
 
 static uint64_t clock_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER count, hz;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&hz);
+    return (uint64_t)(count.QuadPart / hz.QuadPart) * 1000000u +
+           (uint64_t)(count.QuadPart % hz.QuadPart) * 1000000u / (uint64_t)hz.QuadPart;
+#else
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
+#endif
 }
 
 static void *decode(void *arg) {

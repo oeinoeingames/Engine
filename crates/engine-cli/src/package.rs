@@ -190,7 +190,13 @@ fn windows_compiler_paths_drop_verbatim_prefixes() {
     }
 }
 
-fn windows_bundle(out: &Path, binary: &Path, pak: Option<&[u8]>, name: &str) -> Result<PathBuf> {
+fn windows_bundle(
+    out: &Path,
+    binary: &Path,
+    pak: Option<&[u8]>,
+    video: Option<&Path>,
+    name: &str,
+) -> Result<PathBuf> {
     // Stage inside the destination so only a completed archive replaces the old one.
     let stage = tempfile::tempdir_in(out)?;
     fs::copy(binary, stage.path().join("engine.exe"))?;
@@ -204,6 +210,10 @@ fn windows_bundle(out: &Path, binary: &Path, pak: Option<&[u8]>, name: &str) -> 
     if let Some(pak) = pak {
         fs::write(stage.path().join("game.pak"), pak)?;
         tar.arg("game.pak");
+    }
+    if let Some(video) = video {
+        fs::copy(video, stage.path().join("video.mp4"))?;
+        tar.arg("video.mp4");
     }
     execute(&mut tar)?;
     let artifact = out.join(format!("game-{name}-windows-x64.zip"));
@@ -431,6 +441,7 @@ pub fn build(
                 &out,
                 &build.join(WINDOWS_TARGET).join("release/engine.exe"),
                 Some(bytes),
+                video,
                 &name,
             )?;
             (artifact, None)
@@ -560,6 +571,7 @@ pub fn rust_game(dir: &Path, target: Target, out: &Path) -> Result<Value> {
                     .join(WINDOWS_TARGET)
                     .join("release")
                     .join(format!("{name}.exe")),
+                None,
                 None,
                 name,
             )?

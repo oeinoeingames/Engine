@@ -4,7 +4,8 @@
 #include "engine_host.h"
 
 /* The caller keeps the HWND alive until renderer_drop. A null HWND renders
-   into memory for deterministic captures without a display or GPU. */
+   into memory: in software for deterministic captures, or on the adapter when
+   options->offscreen is 2 or RELAY_GRAPHICS_BACKEND names a backend. */
 void *engine_windows_renderer_new(void *hwnd, const EngineOptions *options);
 /* Returns 0 on success, -1 on error. Frame data is borrowed during this call. */
 int32_t engine_windows_renderer_draw_frame(void *renderer, const EngineFrame *frame,

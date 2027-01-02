@@ -10,8 +10,8 @@
 #include <switch.h>
 
 enum {
-    SCREEN_WIDTH = 1280,
-    SCREEN_HEIGHT = 720,
+    DEFAULT_WIDTH = 1280,
+    DEFAULT_HEIGHT = 720,
     SCREEN_COUNT = 2,
     COMMAND_BYTES = 64 * 1024,
     CODE_BYTES = 128 * 1024,
@@ -64,6 +64,7 @@ struct SwitchGraphics {
     DkQueue queue;
     DkCmdBuf commands;
     DkSwapchain swapchain;
+    uint32_t width, height; /* swapchain images */
     DkMemBlock code, command_storage, shared, vertices, ui_upload;
     DkShader world_vertex, world_fragment, shadow_vertex, shadow_fragment, ui_vertex, ui_fragment, quad_vertex, quad_fragment;
     DkShader depth_fragment;
@@ -185,6 +186,36 @@ static bool load_shader(SwitchGraphics *graphics, DkShader *shader, const char *
     return dkShaderIsValid(shader);
 }
 
+static bool create_screens(SwitchGraphics *graphics, uint32_t width, uint32_t height) {
+    const DkImage *screens[SCREEN_COUNT];
+    for (unsigned i = 0; i < SCREEN_COUNT; ++i) {
+        if (!resize_image(graphics, &graphics->screen[i], width, height,
+                          DkImageFormat_RGBA8_Unorm_sRGB,
+                          DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine)) return false;
+        screens[i] = &graphics->screen[i].image;
+    }
+    DkSwapchainMaker swapchain;
+    dkSwapchainMakerDefaults(&swapchain, graphics->device, nwindowGetDefault(), screens,
+                             SCREEN_COUNT);
+    graphics->swapchain = dkSwapchainCreate(&swapchain);
+    if (!graphics->swapchain) return false;
+    dkSwapchainSetSwapInterval(graphics->swapchain, 1);
+    graphics->width = width;
+    graphics->height = height;
+    return true;
+}
+
+bool switch_graphics_resize(SwitchGraphics *graphics, uint32_t width, uint32_t height) {
+    if (graphics->width == width && graphics->height == height) return true;
+    if (graphics->in_flight) return false;
+    // Queued presents still name the old images.
+    dkQueueWaitIdle(graphics->queue);
+    dkSwapchainDestroy(graphics->swapchain);
+    graphics->swapchain = NULL;
+    for (unsigned i = 0; i < SCREEN_COUNT; ++i) release(graphics, &graphics->screen[i].memory);
+    return create_screens(graphics, width, height);
+}
+
 SwitchGraphics *switch_graphics_open(const EngineOptions *options) {
     SwitchGraphics *graphics = calloc(1, sizeof(*graphics));
     if (!graphics) return NULL;
@@ -208,19 +239,7 @@ SwitchGraphics *switch_graphics_open(const EngineOptions *options) {
     graphics->queue = dkQueueCreate(&queue);
     if (!graphics->queue) goto error;
 
-    const DkImage *screens[SCREEN_COUNT];
-    for (unsigned i = 0; i < SCREEN_COUNT; ++i) {
-        if (!resize_image(graphics, &graphics->screen[i], SCREEN_WIDTH, SCREEN_HEIGHT,
-                          DkImageFormat_RGBA8_Unorm_sRGB,
-                          DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine)) goto error;
-        screens[i] = &graphics->screen[i].image;
-    }
-    DkSwapchainMaker swapchain;
-    dkSwapchainMakerDefaults(&swapchain, graphics->device, nwindowGetDefault(), screens,
-                             SCREEN_COUNT);
-    graphics->swapchain = dkSwapchainCreate(&swapchain);
-    if (!graphics->swapchain) goto error;
-    dkSwapchainSetSwapInterval(graphics->swapchain, 1);
+    if (!create_screens(graphics, DEFAULT_WIDTH, DEFAULT_HEIGHT)) goto error;
 
     graphics->code = allocate(graphics, CODE_BYTES, HOST_MEMORY_FLAGS | DkMemBlockFlags_Code);
     graphics->command_storage = allocate(graphics, COMMAND_BYTES, HOST_MEMORY_FLAGS);
@@ -563,11 +582,14 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
 #else
     bool world = scene->vertex_count != 0;
 #endif
-    uint32_t height = world ? resolution_height(graphics->scale.level) : SCREEN_HEIGHT;
-    uint32_t width = height * 16 / 9;
+    // The 3D pass never exceeds the output, and above 720p it is scaled up.
+    uint32_t height = graphics->height;
+    if (world && resolution_height(graphics->scale.level) < height)
+        height = resolution_height(graphics->scale.level);
+    uint32_t width = height == graphics->height ? graphics->width : height * 16 / 9;
     float aa = world && !graphics->debug_view ? scene->reserved : ENGINE_AA_OFF;
     bool fxaa = aa == ENGINE_AA_FXAA;
-    bool scaled = height < SCREEN_HEIGHT || fxaa;
+    bool scaled = world && (height < graphics->height || fxaa);
     DkMsMode samples = aa == ENGINE_AA_MSAA_4X ? DkMsMode_4x :
                        aa == ENGINE_AA_MSAA_2X ? DkMsMode_2x : DkMsMode_1x;
     if (world) {
@@ -731,7 +753,7 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         // the pixel UI at full output resolution using the nearest sampler.
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
         dkCmdBufBindRenderTarget(cmd, &screen, NULL);
-        set_area(cmd, SCREEN_WIDTH, SCREEN_HEIGHT);
+        set_area(cmd, graphics->width, graphics->height);
         depth_state.depthTestEnable = false;
         depth_state.depthWriteEnable = false;
         dkCmdBufBindDepthStencilState(cmd, &depth_state);
@@ -768,9 +790,12 @@ bool switch_graphics_present(SwitchGraphics *graphics, const EngineFrame *frame,
         stored.format = DkImageFormat_RGBA8_Unorm;
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
         dkCmdBufBindRenderTarget(cmd, &stored, NULL);
-        set_area(cmd, SCREEN_WIDTH, SCREEN_HEIGHT);
+        set_area(cmd, graphics->width, graphics->height);
         DkBlendState blend;
         dkBlendStateDefaults(&blend);
+        /* The quad shader premultiplies; additive quads have no coverage. */
+        blend.srcColorBlendFactor = DkBlendFactor_One;
+        blend.dstAlphaBlendFactor = DkBlendFactor_InvSrcAlpha;
         dkColorStateSetBlendEnable(&color_state, 0, true);
         dkCmdBufBindColorState(cmd, &color_state);
         dkCmdBufBindBlendState(cmd, 0, &blend);

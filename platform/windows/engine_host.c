@@ -84,6 +84,43 @@ void engine_host_set_pointer_captured(uint32_t captured) {
     if (updating_host) updating_host->pointer_released = !captured;
 }
 
+void engine_host_window_pixels(uint32_t *width, uint32_t *height) {
+    *width = updating_host ? updating_host->width : 0;
+    *height = updating_host ? updating_host->height : 0;
+}
+
+uint32_t engine_host_display_modes(uint32_t *pairs, uint32_t capacity) {
+    if (!updating_host || !pairs || !capacity) return 0;
+    MONITORINFOEXW info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(MonitorFromWindow(updating_host->window, MONITOR_DEFAULTTONEAREST),
+                         (MONITORINFO *)&info)) return 0;
+    DEVMODEW mode;
+    memset(&mode, 0, sizeof(mode));
+    mode.dmSize = sizeof(mode);
+    uint32_t count = 1, native_width = 0, native_height = 0;
+    for (DWORD i = 0; EnumDisplaySettingsW(info.szDevice, i, &mode); ++i) {
+        uint32_t width = mode.dmPelsWidth, height = mode.dmPelsHeight;
+        if ((uint64_t)width * height > (uint64_t)native_width * native_height) {
+            native_width = width;
+            native_height = height;
+        }
+        BOOL seen = FALSE;
+        for (uint32_t k = 1; k < count && !seen; ++k)
+            seen = pairs[2 * k] == width && pairs[2 * k + 1] == height;
+        if (!seen && count < capacity) {
+            pairs[2 * count] = width;
+            pairs[2 * count + 1] = height;
+            ++count;
+        }
+    }
+    if (!native_width) return 0;
+    pairs[0] = native_width;
+    pairs[1] = native_height;
+    return count;
+}
+
 void engine_host_set_render_resolution(uint32_t width, uint32_t height) {
     if (!updating_host || !engine_host_render_resolution_valid(width, height)) return;
     updating_host->render_width = width;
@@ -1043,6 +1080,14 @@ static int32_t interactive(WindowsHost *host, const EngineApp *app, void *render
     return status;
 }
 
+/* False over SSH or from a service, where a window has no surface to present. */
+static BOOL desktop_visible(void) {
+    USEROBJECTFLAGS flags = {0};
+    HWINSTA station = GetProcessWindowStation();
+    return station && GetUserObjectInformationW(station, UOI_FLAGS, &flags, sizeof(flags), NULL) &&
+           (flags.dwFlags & WSF_VISIBLE);
+}
+
 int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, EngineStats *stats) {
     if (!app || !options || !stats || app->abi != ENGINE_ABI || app->size != sizeof(*app) ||
         !app->update || !options->width || !options->height || options->width > 16384 ||
@@ -1102,7 +1147,10 @@ int32_t engine_host_run(const EngineApp *app, const EngineOptions *options, Engi
         resize(&host);
     }
     result = HOST_RENDER;
-    renderer = engine_windows_renderer_new(host.window, options);
+    // A device test without a desktop still draws on the adapter, into memory.
+    BOOL surfaceless = host.background && !desktop_visible();
+    if (surfaceless) fprintf(stderr, "Windows host has no desktop. Rendering without a window surface.\n");
+    renderer = engine_windows_renderer_new(surfaceless ? NULL : host.window, options);
     if (!renderer) goto cleanup;
     if (host.window) {
         // A device test uses a real GPU surface without taking focus or live input.

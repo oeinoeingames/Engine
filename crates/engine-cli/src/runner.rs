@@ -547,11 +547,11 @@ fn native(
     }
     recording.samples.truncate(stats.profile_count as usize);
     #[cfg(windows)]
-    let backend = if o.offscreen {
+    let backend = engine::host::windows_backend().unwrap_or(if o.offscreen {
         "windows-software"
     } else {
-        engine::host::windows_backend().unwrap_or("windows")
-    };
+        "windows"
+    });
     #[cfg(target_os = "macos")]
     let backend = if o.offscreen {
         "metal-offscreen"
@@ -571,7 +571,12 @@ fn native(
         "device_underruns":stats.underruns,"input_drops":stats.input_drops,"cpu_p95_ns":stats.cpu_p95_ns,"cpu_p99_ns":stats.cpu_p99_ns,
         "gpu_p95_ns":stats.gpu_p95_ns,"gpu_p99_ns":stats.gpu_p99_ns,"peak_bytes":stats.peak_bytes,"gpu_bytes":stats.gpu_bytes,"display":crate::display::Paths::stats(&stats)});
     if o.device {
-        metrics["audio_backend"] = json!(if cfg!(windows) { "wasapi" } else { "coreaudio" });
+        let silent = std::env::var_os("RELAY_AUDIO").is_some_and(|value| value == "silent");
+        metrics["audio_backend"] = json!(match (cfg!(windows), silent) {
+            (true, true) => "silent",
+            (true, false) => "wasapi",
+            _ => "coreaudio",
+        });
     }
     Ok(metrics)
 }

@@ -1,13 +1,16 @@
 //! Silent video on a clock the game owns: song position for a background
 //! animation, elapsed time for a cutscene, `time % duration` for a loop.
-//! Decoding exists on macOS, Switch and the web. Elsewhere [`Video::open`]
+//! Decoding exists on macOS, Windows, Switch and the web. Elsewhere [`Video::open`]
 //! returns `None`, so a game keeps the picture it would draw without a video.
 //! On the web the path is a URL and the browser loads it in the background: a
 //! missing or unsupported file opens but never produces a picture.
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
-#[cfg(any(target_os = "none", all(target_os = "macos", feature = "host")))]
+#[cfg(any(
+    target_os = "none",
+    all(any(target_os = "macos", windows), feature = "host")
+))]
 mod native {
     use super::Stats;
     use core::ffi::{c_char, c_void};
@@ -36,7 +39,7 @@ mod native {
 #[cfg(not(any(
     target_os = "none",
     target_family = "wasm",
-    all(target_os = "macos", feature = "host")
+    all(any(target_os = "macos", windows), feature = "host")
 )))]
 mod native {
     use core::ffi::{c_char, c_void};

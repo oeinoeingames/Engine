@@ -24,7 +24,7 @@ Windows 10 또는 11 x64에서 Rust MSVC 도구체인, Visual Studio의 C++ 데�
 ```
 
 같은 값을 환경 변수 `RELAY_GRAPHICS_BACKEND`에 지정해도 된다.
-창 모드에서는 선택한 API가 2D 합성, 3D 깊이 검사와 재질 렌더링, 그림자를 처리한다. `--offscreen` 캡처는 CPU 렌더러를 사용한다. Windows 창은 SDR로 출력하며 AA 전환과 수면의 실시간 반사는 지원 범위에 포함되지 않는다.
+창 모드에서는 선택한 API가 2D 합성, 3D 깊이 검사와 재질 렌더링, 그림자를 처리한다. `--offscreen` 캡처는 CPU 렌더러를 사용한다. 백엔드를 지정하면(`--graphics-backend` 또는 `RELAY_GRAPHICS_BACKEND`) `--offscreen`도 창 없이 그 GPU로 그린다. Windows 창은 SDR로 출력하며 AA 전환과 수면의 실시간 반사는 지원 범위에 포함되지 않는다.
 
 Direct3D 12와 Vulkan의 `gpu_ns`는 GPU 타임스탬프로 그림자, 3D 렌더링, 2D 합성과 스왑체인 복사를 묶어서 측정한다. 업로드와 화면 표시 대기 시간은 측정 구간 밖에 있다. 프레임을 기다리지 않고 타임스탬프를 읽으므로 종료 시 아직 완료되지 않은 프레임이나 GPU 타임스탬프를 지원하지 않는 장치의 값은 0이다. GPU 백분위수는 측정값으로 계산하며, 프로필의 `metrics.gpu_ns.nonzero`에 사용된 프레임 수가 표시된다.
 
@@ -56,6 +56,22 @@ cargo build --release --locked -p engine-cli
 ```
 
 `-EnginePath`로 압축을 푼 리듬 게임 실행 파일을 지정할 수 있다. 스크립트는 `-ProjectPath`로 지정한 소스, 실행 파일 옆의 `game.pak`, 동봉된 Night Relay 소스 순으로 찾는다. 실행마다 고유한 디렉터리에 JSON 결과, 오류 로그, 입력 기록과 분리된 저장소를 남긴다.
+
+## 모니터와 스피커 없이 검사
+
+내장 GPU만 있으면 된다. SSH 세션에서도 실행된다.
+
+```powershell
+# 창 없이 GPU 렌더링과 캡처
+.\engine.cmd test --offscreen --graphics-backend dx12 --capture-frame 120 --capture dist\gpu.png --json
+# 장치 검사. 스피커 대신 48 kHz 무음 믹서를 쓴다.
+$env:RELAY_AUDIO = 'silent'
+.\engine.cmd test --device --json
+# 영상 디코더만 검사
+.\test_video.exe <영상.mp4> 1280 720
+```
+
+`RELAY_AUDIO=silent`는 출력 장치를 열지 않고 결과의 `metrics.audio_backend`를 `silent`로 남긴다. SSH나 서비스처럼 데스크톱이 없는 세션의 `test --device`는 자동으로 창 surface 없이 GPU에 그린다. 두 경우 모두 화면 출력과 WASAPI 전달은 검사하지 않는다. `test_video.exe`는 `platform/windows/test_video.c`를 `platform/video/video.c`, `source_mf.c`와 `ENGINE_VIDEO`로 컴파일하고 `mfplat mfreadwrite mfuuid d3d11 ole32 uuid`를 링크해 만든다.
 
 ## 게임 패키징
 

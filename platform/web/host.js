@@ -26,7 +26,7 @@ const PHYSICAL = {
 };
 const KEYS = 1, LOOK = 2, RAW = 4; // EngineKeypad
 const CURSORS = ['default', 'pointer', 'text', 'crosshair', 'ew-resize', 'ns-resize', 'none'];
-const RESOLUTIONS = ['0x0', '960x540', '1280x720', '1920x1080', '2560x1440', '3840x2160'];
+const RESOLUTIONS = ['0x0', '960x540', '1280x720', '1600x900', '1920x1080', '2560x1440', '3200x1800', '3840x2160'];
 
 // KeyboardEvent.code to USB HID keyboard usages.
 const HID = {

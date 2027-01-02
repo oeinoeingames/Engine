@@ -1,9 +1,11 @@
-//! Runs the wgpu world renderer that ships on Windows without a window.
+//! Runs the wgpu renderers that ship on Windows without a window.
 //!
 //! `RELAY_GRAPHICS_BACKEND` picks `metal`, `dx12` or `vulkan`. Pictures go to
 //! `RELAY_RENDER_OUTPUT` when it names a directory.
 #![allow(dead_code)]
 
+#[path = "../../../crates/engine/src/windows_quads.rs"]
+pub mod windows_quads;
 #[path = "../../../crates/engine/src/windows_world.rs"]
 mod windows_world;
 
@@ -233,7 +235,70 @@ impl Gpu {
     pub fn render(&mut self, shot: &Shot) -> Image {
         let target = self.target(shot.size);
         self.draw(shot, &target);
-        let [width, height] = shot.size;
+        self.read(&target, shot.size)
+    }
+
+    pub fn quad_renderer(&self) -> windows_quads::QuadRenderer {
+        windows_quads::QuadRenderer::new(&self.device, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// Draw engine quads over `back`, a colour of stored bytes.
+    ///
+    /// # Safety
+    /// The pixels the quads point at must still be alive.
+    pub unsafe fn render_quads(
+        &mut self,
+        renderer: &mut windows_quads::QuadRenderer,
+        [width, height]: [u32; 2],
+        back: [u8; 4],
+        quads: &[windows_quads::Quad],
+    ) -> Image {
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let [r, g, b, a] = back.map(|value| f64::from(value) / 255.);
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        unsafe {
+            renderer.draw(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &view,
+                [width, height],
+                quads,
+            )
+        }
+        .unwrap();
+        self.queue.submit([encoder.finish()]);
+        self.read(&target, [width, height])
+    }
+
+    fn read(&self, target: &wgpu::Texture, [width, height]: [u32; 2]) -> Image {
         let row = (width * 4).div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,

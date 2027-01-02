@@ -45,7 +45,7 @@ ifeq ($(FLAT),1)
 CFLAGS += -DENGINE_2D_ONLY
 endif
 LDFLAGS := -specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(TARGET).map
-OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(BUILD)/quads.o $(BUILD)/video.o $(GAME_INPUT) $(ZIG_OBJ)
+OFILES := $(BUILD)/main.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/host.o $(BUILD)/graphics.o $(BUILD)/quads.o $(BUILD)/video.o $(BUILD)/ogg.o $(GAME_INPUT) $(ZIG_OBJ)
 LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 LIBS := -ldeko3d -lnx -lm
 ifeq ($(WEBP),1)
@@ -166,7 +166,7 @@ ifeq ($(WEBP),1)
 	    $(PORTLIBS)/lib/libwebp.a build-arm/libwebp.a
 endif
 	/usr/bin/gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I$(ROOT)/include -Ibuild-arm \
-	    $(ROOT)/tests/arm64_host.c network.c $(ROOT)/platform/video/video.c $(GAME_LIB) \
+	    $(ROOT)/tests/arm64_host.c network.c $(ROOT)/platform/video/video.c $(ROOT)/platform/video/ogg.c $(GAME_LIB) \
 	    $(if $(filter 1,$(WEBP)),webp.c $(ROOT)/tests/arm64_webp_locks.c -I$(PORTLIBS)/include build-arm/libwebp.a) \
 	    -lm -o build-arm/verify
 	build-arm/verify $(if $(PAK),$(PAK),$(ROOT)/dist/game.pak) $(STAGE_PAK)

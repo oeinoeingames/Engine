@@ -10,6 +10,7 @@ pub mod animation;
 pub use scene;
 pub mod assets;
 pub mod diagnostics;
+pub mod display;
 pub mod framegraph;
 pub mod graphics;
 pub mod host;
@@ -17,6 +18,7 @@ pub mod jobs;
 pub mod level;
 pub mod memory;
 pub mod menus;
+pub mod ogg;
 #[cfg(feature = "3d")]
 pub mod model_asset;
 #[cfg(any(feature = "std", target_os = "none"))]
@@ -38,6 +40,8 @@ pub mod video;
 mod web;
 #[cfg(all(windows, feature = "host"))]
 mod windows_gpu;
+#[cfg(all(windows, feature = "host"))]
+mod windows_quads;
 #[cfg(all(windows, feature = "host", feature = "3d"))]
 mod windows_world;
 pub mod world;

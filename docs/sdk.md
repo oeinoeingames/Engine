@@ -45,6 +45,29 @@ assert_eq!(world.get::<Position>(player).unwrap().0, 2.0);
 
 **2D**는 `graphics::Canvas`의 RGBA8 직선 알파 버퍼에 그린다. `paint` 안에서 `DrawList`에 직사각형, `sprite`, `image`, `tiles`, `text`를 쌓는다. `clipped`는 사각 마스크를 중첩할 수 있다. 레이어 안의 그리기 순서는 유지한다. Zig가 배치를 처리하고 호스트가 가까운 픽셀을 선택해 확대한다. `Atlas::animation`은 프레임 번호로 셀을 선택한다.
 
+도형은 안티앨리어싱되며 좌표와 굵기에 소수를 쓸 수 있다.
+
+```rust
+use engine::graphics::{rgba, DrawList, Flip, Rect, Texture, WHITE};
+
+fn shapes<'a>(d: &mut DrawList<'_, 'a>, art: Texture<'a>, angle: f32) {
+    let color = rgba(255, 200, 60, 255);
+    d.line((10.0, 10.0), (200.0, 80.5), 3.0, color); // 끝이 둥근 선
+    d.polyline(&[(0.0, 0.0), (20.0, 8.0), (30.0, 30.0)], 2.0, color);
+    d.circle((64.0, 64.0), 20.0, color);
+    d.ring((64.0, 64.0), 30.0, 2.0, color); // 반지름 안쪽으로 굵기 2
+    d.round_rect((120.0, 60.0), (80.0, 40.0), 8.0, 0.3, color); // 중심, 크기, 모서리, 각도
+    d.round_rect_outline((120.0, 60.0), (80.0, 40.0), 0.0, 0.0, 1.0, color);
+    d.triangle([(0.0, 90.0), (40.0, 100.0), (5.0, 130.0)], color);
+    d.polygon(&[(50.0, 90.0), (90.0, 95.0), (80.0, 130.0), (55.0, 120.0)], color); // 볼록 다각형
+    // pivot (16, 16)은 dest 모서리에서 잰 회전 중심이다.
+    let dest = Rect::new(200, 100, 32, 32);
+    d.sprite_rotated(art, art.bounds(), dest, angle, (16.0, 16.0), WHITE, Flip::None);
+}
+```
+
+각도는 라디안이고 화면에서 시계 방향이며 1/65536 바퀴 단위로 반올림한다. 회전 스프라이트는 bilinear로 읽고 축소용 mipmap은 큰 이미지의 Metal 경로에서만 쓴다. 따라서 절반 이하로 줄여 돌리면 계단이 보일 수 있다. 위치의 중심은 반 픽셀 단위다. 반투명 `polyline`은 이음매가 겹쳐 진해진다. 오목 다각형은 지원하지 않는다.
+
 `DrawList::text`는 엔진에 내장된 [나눔고딕 Bold](https://github.com/google/fonts/tree/main/ofl/nanumgothic)의 윤곽선을 안티앨리어싱해 그린다. 현대 한글 완성형 11,172자와 영문 대소문자를 함께 쓸 수 있다. 글자마다 폭이 다르므로 가운데 정렬에는 `text_width`, 한 줄에 들어갈 문자열을 고를 때는 `fit_text`를 사용한다. `Canvas::scaled(640, 360, 2)`로 만들면 그리기 좌표는 640×360으로 유지하면서 1280×720 버퍼에 글자를 그린다.
 
 글꼴의 [저작권 및 SIL Open Font License 1.1 원문](../crates/engine/fonts/OFL.txt)은 Mac 앱의 `Contents/Resources`, Switch NRO의 RomFS와 SD 카드용 ZIP의 `switch` 폴더에 `NanumGothic-OFL.txt`로 포함된다.

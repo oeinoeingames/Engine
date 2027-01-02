@@ -1,4 +1,5 @@
 #import "quads.h"
+#include <math.h>
 #include <simd/simd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +20,7 @@ typedef struct Instance {
     int32_t shown[4];        /* x0 y0 x1 y1 after clipping */
     int32_t dest[4];         /* x y w h of the stretched rectangle */
     int32_t source[4];       /* atlas x y and signed w h; 0 size means solid tint */
-    uint32_t tint, reserved;
+    uint32_t tint, flags;    /* see QUAD_* in shaders.inc */
 } Instance;
 
 typedef struct Entry {
@@ -39,6 +40,16 @@ typedef struct Batch {
 
 static int32_t lowest(int32_t a, int32_t b) { return a < b ? a : b; }
 static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
+
+/* The pixels a turned sprite can touch, as bounds() in graphics.rs. */
+static EngineRect turned_bounds(EngineRect d, uint32_t turned) {
+    float angle = (float)turned * (6.2831853f / 65536.0f);
+    float cosine = fabsf(cosf(angle)), sine = fabsf(sinf(angle));
+    float hx = d.w * 0.5f, hy = d.h * 0.5f, x = d.x + hx, y = d.y + hy;
+    float ex = cosine * hx + sine * hy, ey = sine * hx + cosine * hy;
+    int32_t x0 = (int32_t)floorf(x - ex), y0 = (int32_t)floorf(y - ey);
+    return (EngineRect){ x0, y0, (int32_t)ceilf(x + ex) - x0, (int32_t)ceilf(y + ey) - y0 };
+}
 
 @implementation MacQuads {
     id<MTLDevice> _device;
@@ -70,7 +81,9 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
     MTLRenderPipelineColorAttachmentDescriptor *colour = descriptor.colorAttachments[0];
     colour.pixelFormat = MTLPixelFormatBGRA8Unorm; /* non-sRGB: blend the stored bytes */
     colour.blendingEnabled = YES;
-    colour.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    /* The shader premultiplies and gives additive quads no coverage, so one
+       state both draws over and adds light, in array order. */
+    colour.sourceRGBBlendFactor = MTLBlendFactorOne;
     colour.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     colour.sourceAlphaBlendFactor = MTLBlendFactorOne;
     colour.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
@@ -212,6 +225,12 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
         int32_t x0 = highest(0, highest(d.x, c.x)), y0 = highest(0, highest(d.y, c.y));
         int32_t x1 = lowest((int32_t)frame->width, lowest(d.x + d.w, c.x + c.w));
         int32_t y1 = lowest((int32_t)frame->height, lowest(d.y + d.h, c.y + c.h));
+        if (quad->flags & 0x2000) {
+            EngineRect b = turned_bounds(d, quad->flags >> 16);
+            x0 = highest(0, highest(b.x, c.x)), y0 = highest(0, highest(b.y, c.y));
+            x1 = lowest((int32_t)frame->width, lowest(b.x + b.w, c.x + c.w));
+            y1 = lowest((int32_t)frame->height, lowest(b.y + b.h, c.y + c.h));
+        }
         if (x1 <= x0 || y1 <= y0 || quad->tint >> 24 == 0) continue;
         uint32_t image = 0, left = 0, top = 0;
         int32_t source[4] = {0, 0, 0, 0}; /* zero size: a solid tint, no texture */
@@ -252,12 +271,23 @@ static int32_t highest(int32_t a, int32_t b) { return a > b ? a : b; }
             batch.count = 0;
         }
         if (!batch.count) batch = (Batch){ .image = image, .first = count };
-        instances[count++] = (Instance){
+        const BOOL shape = (quad->flags & 0x800) != 0;
+        instances[count] = (Instance){
             .shown = { x0, y0, x1, y1 },
             .dest = { d.x, d.y, d.w, d.h },
             .source = { source[0], source[1], source[2], source[3] },
             .tint = quad->tint,
+            .flags = ((quad->flags & 0x400) != 0) | ((quad->flags & 0x3800) >> 10) |
+                     (quad->flags & 0xffff0000u),
         };
+        if (shape) {
+            /* The geometry travels where a sprite keeps its source and rectangle. */
+            instances[count].source[0] = s.x, instances[count].source[1] = s.y;
+            instances[count].source[2] = s.w, instances[count].source[3] = s.h;
+            instances[count].dest[0] = (int32_t)quad->pitch;
+            instances[count].dest[1] = (int32_t)quad->height;
+        }
+        ++count;
         ++batch.count;
     }
     if (batch.count) _batches[_batchCount++] = batch;
