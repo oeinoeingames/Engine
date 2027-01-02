@@ -14,7 +14,7 @@
 ```
 
 1. `orbit/src/lib.rs`의 `create`에서 월드, 컴포넌트, 믹서와 선택적 캔버스를 만든다. `Runtime::new`의 반환값은 게임 스레드가 쓰는 런타임과 별도 스레드에서 쓸 수 있는 `AudioRenderer`다.
-2. `Game::tick`에서 규칙을 바꾼다. `Tick::index`는 1부터 시작하고 `sample`은 해당 틱 끝의 48kHz 위치다. `buttons`에는 누름·유지·해제 상태가 들어 있다. 한 틱 안의 순서와 시각이 필요하면 `events`를 확인한다.
+2. `Game::tick`에서 규칙을 바꾼다. `Tick::index`는 1부터 시작하고 `sample`은 해당 틱 끝의 48kHz 위치다. `buttons`에는 누름·유지·해제 상태가 들어 있다. 느린 프레임이나 멈춤 뒤에는 한 번에 최대 4틱만 따라잡고 남은 시간은 건너뛴다. 그만큼 `sample`이 실제 시간보다 뒤처지므로 음악에 맞추는 게임은 `audio.playback()`을 읽는다. `Runtime::set_max_catch_up`으로 상한을 바꾸거나 `None`으로 끈다. 한 틱 안의 순서와 시각이 필요하면 `events`를 확인한다.
 3. `Game::prepare_render`에서 시간 보간값 `alpha`와 읽기 전용 월드를 이용해 3D 정점을 준비한다. `Game::picture`로 장면을 빌려주고 `draw`에서 UI를 그린다. 그림을 그릴 때 게임 규칙이나 판정용 난수를 진행시키지 않는다.
 4. `src/main.rs`의 `engine::testing::command`에 전달하는 관찰 함수가 테스트에 공개할 JSON 필드를 정한다. 입력과 검사는 `replays/basic.json`에 둔다.
 5. `cargo test --manifest-path orbit/Cargo.toml --lib`로 게임 자체 테스트를 돌린다. Switch 진입점은 `engine::switch_entry!`와 Rust 정적 라이브러리를 사용한다. 템플릿을 옮긴 뒤 엔진의 위치가 바뀌면 Cargo.toml에 있는 두 SDK 경로를 함께 수정한다.

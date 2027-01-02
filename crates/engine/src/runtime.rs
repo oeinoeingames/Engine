@@ -5,7 +5,7 @@ use crate::{
     diagnostics::{Allocations, Detail, FrameCapture, Marker, Recorder, Timer, Zones},
     graphics::Canvas,
     host::{Action, Application, Cursor, Flow, Input, Picture, UiInput},
-    time::{ns_to_samples, FixedClock, SAMPLES_PER_TICK},
+    time::{ns_to_samples, samples_to_ns, FixedClock, SAMPLES_PER_TICK},
     world::World,
 };
 use alloc::vec::Vec;
@@ -109,6 +109,9 @@ pub trait Game {
     fn draw(&self, _world: &World, _alpha: f32, _canvas: &mut Canvas) {}
 }
 
+/// Ticks one update may catch up by default. See [`Runtime::set_max_catch_up`].
+pub const DEFAULT_MAX_CATCH_UP: u32 = 4;
+
 pub struct Runtime<G> {
     #[cfg(feature = "3d")]
     configured_scene: Option<scene::EngineScene>,
@@ -120,6 +123,7 @@ pub struct Runtime<G> {
     clock: FixedClock,
     previous: Option<u64>,
     elapsed: u64,
+    max_catch_up: Option<u32>,
     suspended: bool,
     input: Buttons,
     pending: Vec<GameEvent>,
@@ -157,6 +161,7 @@ impl<G: Game> Runtime<G> {
                 clock: FixedClock::default(),
                 previous: None,
                 elapsed: 0,
+                max_catch_up: Some(DEFAULT_MAX_CATCH_UP),
                 suspended: false,
                 input: Buttons::default(),
                 pending: Vec::new(),
@@ -239,6 +244,25 @@ impl<G: Game> Runtime<G> {
     pub fn take_profile(&mut self) -> (Vec<Detail>, Option<FrameCapture>) {
         core::mem::take(&mut self.recorder).finish()
     }
+    /// Limit the ticks one update runs after a slow frame or a stall. Time past
+    /// the limit is skipped, so the game slows down instead of each late frame
+    /// making the next one later. `Tick::sample` then trails the host clock:
+    /// a game that follows music should read `audio.playback()`. `None` runs
+    /// every tick.
+    pub fn set_max_catch_up(&mut self, ticks: Option<u32>) {
+        self.max_catch_up = ticks.map(|ticks| ticks.max(1));
+    }
+    /// Forget the time before the last `max_catch_up` ticks up to `now`.
+    fn skip_stall(&mut self, now: u64) {
+        let (Some(ticks), Some(previous), false) =
+            (self.max_catch_up, self.previous, self.suspended)
+        else {
+            return;
+        };
+        let most = samples_to_ns(u64::from(ticks) * SAMPLES_PER_TICK);
+        let excess = now.saturating_sub(previous).saturating_sub(most);
+        self.previous = Some(previous.saturating_add(excess));
+    }
     pub fn tick_count(&self) -> u64 {
         self.clock.tick()
     }
@@ -275,6 +299,7 @@ impl<G: Game> Application for Runtime<G> {
         }
         let allocations = recording.then(Allocations::read);
         let simulation = Timer::start(recording);
+        self.skip_stall(now);
         let physical = self.game.physical_input() && self.action_replay.is_none();
         let extent = physical
             .then(|| {
@@ -781,6 +806,25 @@ mod tests {
             rt.set_rendering(false);
             assert!(rt.picture().world.is_none() && rt.picture().overlay.is_none());
         }
+    }
+    #[test]
+    fn a_stall_catches_up_only_so_far() {
+        let (mut rt, _) = Runtime::new(
+            Counter::default(),
+            World::default(),
+            Mixer::new(Profile::Basic),
+            None,
+        );
+        rt.update(0, &[]);
+        let second = 1_000_000_000;
+        rt.update(second, &[]);
+        assert_eq!(rt.tick_count(), u64::from(DEFAULT_MAX_CATCH_UP));
+        // Time carries on from there instead of owing the rest.
+        rt.update(second + samples_to_ns(800), &[]);
+        assert_eq!(rt.tick_count(), u64::from(DEFAULT_MAX_CATCH_UP) + 1);
+        rt.set_max_catch_up(None);
+        rt.update(2 * second + samples_to_ns(800), &[]);
+        assert_eq!(rt.tick_count(), u64::from(DEFAULT_MAX_CATCH_UP) + 61);
     }
     #[test]
     fn distributes_inputs_across_catch_up_ticks() {
