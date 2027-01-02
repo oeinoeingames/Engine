@@ -20,7 +20,7 @@ fn channel(color: u32, comptime shift: u5) u32 {
     return (color >> shift) & 255;
 }
 
-fn tint(pixel: u32, color: u32) u32 {
+inline fn tint(pixel: u32, color: u32) u32 {
     if (color == 0xffffffff) return pixel;
     var out: u32 = 0;
     inline for (.{ 0, 8, 16, 24 }) |s| {
@@ -30,7 +30,7 @@ fn tint(pixel: u32, color: u32) u32 {
 }
 
 // Both surfaces use straight alpha. Keep coverage at 16-bit precision until rounding.
-fn over(fg: u32, bg: u32) u32 {
+inline fn over(fg: u32, bg: u32) u32 {
     const a = fg >> 24;
     if (a == 255 or bg >> 24 == 0) return fg;
     if (a == 0) return bg;
@@ -85,7 +85,7 @@ fn channels(pixels: Pixels, comptime shift: u5) Pixels {
 }
 
 // Same results as tint() and over(), several pixels at a time.
-fn tintMany(pixels: Pixels, color: u32) Pixels {
+inline fn tintMany(pixels: Pixels, color: u32) Pixels {
     var out = splat(0);
     inline for (.{ 0, 8, 16, 24 }) |s| {
         // Exact division by 255 for every product of two channels.
@@ -95,7 +95,7 @@ fn tintMany(pixels: Pixels, color: u32) Pixels {
     return out;
 }
 
-fn overMany(fg: Pixels, bg: Pixels) Pixels {
+inline fn overMany(fg: Pixels, bg: Pixels) Pixels {
     const a = fg >> @splat(24);
     const b = bg >> @splat(24);
     if (@reduce(.Or, a) == 0) return @select(u32, b == splat(0), fg, bg);
