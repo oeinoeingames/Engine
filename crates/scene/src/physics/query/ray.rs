@@ -56,16 +56,19 @@ pub(in crate::physics) fn ray_shape(
             Some(world((entry, normal)))
         }
         Shape::Mesh(_) | Shape::HeightField(_) => {
-            let area = Aabb::new(from, from + delta);
-            let mut best: Option<(f32, Vec3)> = None;
-            contact::world_triangles(shape, pose, area, |_, [a, b, c], _| {
-                if let Some(hit) = ray_triangle(from, delta, a, b, c) {
-                    if best.is_none_or(|b| hit.0 < b.0) {
-                        best = Some(hit);
+            let mut best: Option<(f32, Vec3, u32)> = None;
+            // A little room so rounding cannot drop a box the ray grazes.
+            let slack = Vec3::ONE * 1.0e-4;
+            let segment = (origin, direction, slack);
+            contact::local_segment(shape, segment, 1.0, &mut |index, [a, b, c]| {
+                if let Some((t, n)) = ray_triangle(origin, direction, a, b, c) {
+                    if best.is_none_or(|b| t < b.0 || (t == b.0 && index < b.2)) {
+                        best = Some((t, n, index));
                     }
                 }
+                best.map_or(1.0, |b| b.0)
             });
-            best
+            best.map(|(t, n, _)| world((t, n)))
         }
     }
 }

@@ -475,6 +475,21 @@ pub(crate) fn world_triangles(
     }
 }
 
+/// [`TriMesh::for_segment`](super::TriMesh) for a posed mesh or height field.
+/// The segment and the triangles are in the shape's own space.
+pub(crate) fn local_segment(
+    shape: &Shape,
+    segment: (Vec3, Vec3, Vec3),
+    limit: f32,
+    sink: &mut super::mesh::SegmentSink<'_>,
+) {
+    match shape {
+        Shape::Mesh(mesh) => mesh.for_segment(segment, limit, sink),
+        Shape::HeightField(field) => field.for_segment(segment, limit, sink),
+        _ => {}
+    }
+}
+
 /// Appends every manifold between two shapes whose surfaces are within `margin`.
 pub(crate) fn collide(
     a: (&Shape, Pose),

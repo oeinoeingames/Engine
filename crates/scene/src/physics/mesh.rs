@@ -2,7 +2,7 @@
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
-use super::{shape::bounded, Aabb};
+use super::{shape::bounded, tree, Aabb};
 use crate::Vec3;
 
 /// Receives a triangle index, its corners and a mask of its convex edges.
@@ -17,6 +17,10 @@ struct Node {
     first: u32,
     count: u32,
 }
+
+/// A triangle on the way of a segment. Returns the fraction beyond which
+/// nothing more is needed.
+pub(crate) type SegmentSink<'a> = dyn FnMut(u32, [Vec3; 3]) -> f32 + 'a;
 
 /// Counter-clockwise triangles collide on their front side.
 #[derive(Debug)]
@@ -171,6 +175,54 @@ impl TriMesh {
         self.order = order;
     }
 
+    /// Triangles that a box of half size `half` moving along `from + delta * t`
+    /// can reach before `limit`, nearer nodes first. The sink returns the new
+    /// limit.
+    pub(crate) fn for_segment(
+        &self,
+        (from, delta, half): (Vec3, Vec3, Vec3),
+        mut limit: f32,
+        sink: &mut SegmentSink<'_>,
+    ) {
+        let at = |bounds: Aabb, limit| tree::entry(bounds.expanded(half), from, delta, limit);
+        let Some(root) = at(self.nodes[0].bounds, limit) else {
+            return;
+        };
+        // Each node is kept with where the segment enters it.
+        let mut stack = [(0u32, 0.0f32); 64];
+        stack[0] = (0, root);
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let (index, enter) = stack[top];
+            if enter > limit {
+                continue;
+            }
+            let node = self.nodes[index as usize];
+            if node.count == 0 {
+                let [a, b] = [node.first, node.first + 1];
+                let near = at(self.nodes[a as usize].bounds, limit).map(|t| (a, t));
+                let far = at(self.nodes[b as usize].bounds, limit).map(|t| (b, t));
+                let (first, second) = match (near, far) {
+                    (Some(x), Some(y)) if y.1 < x.1 => (Some(y), Some(x)),
+                    other => other,
+                };
+                for child in [second, first].into_iter().flatten() {
+                    stack[top] = child;
+                    top += 1;
+                }
+                continue;
+            }
+            for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
+                let corners = self.triangle(t);
+                let bounds = Aabb::from_points(corners).expect("three corners");
+                if at(bounds, limit).is_some() {
+                    limit = limit.min(sink(t, corners));
+                }
+            }
+        }
+    }
+
     pub(crate) fn for_triangles(&self, area: Aabb, sink: &mut TriangleSink<'_>) {
         let mut stack = [0u32; 64];
         let mut top = 1;
@@ -309,6 +361,73 @@ impl HeightField {
                 });
                 mask | (u8::from(convex) << edge)
             })
+    }
+
+    /// As [`TriMesh::for_segment`]: one row of cells at a time along the axis
+    /// the segment crosses most, in the direction of travel.
+    pub(crate) fn for_segment(
+        &self,
+        (from, delta, half): (Vec3, Vec3, Vec3),
+        mut limit: f32,
+        sink: &mut SegmentSink<'_>,
+    ) {
+        if tree::entry(self.bounds.expanded(half), from, delta, limit).is_none() {
+            return;
+        }
+        let spacing = [self.spacing_x, 0.0, self.spacing_z];
+        let samples = [self.columns, 0, self.rows];
+        let major = if libm::fabsf(delta.0) / self.spacing_x >= libm::fabsf(delta.2) / self.spacing_z
+        {
+            0
+        } else {
+            2
+        };
+        let minor = 2 - major;
+        // The cells that `low..=high` along an axis touches.
+        let cells = |axis: usize, low: f32, high: f32| {
+            let last = (samples[axis] - 2) as f32;
+            let cell = |v: f32| {
+                libm::floorf((v - self.bounds.min.component(axis)) / spacing[axis]).clamp(0.0, last)
+                    as usize
+            };
+            (cell(low), cell(high))
+        };
+        let (start, step) = (from.component(major), delta.component(major));
+        let reach = half.component(major);
+        let end = start + step * limit;
+        let (first, last) = cells(major, start.min(end) - reach, start.max(end) + reach);
+        for n in 0..=last - first {
+            let slab = if step < 0.0 { last - n } else { first + n };
+            let low = self.bounds.min.component(major) + slab as f32 * spacing[major];
+            let (low, high) = (low - reach, low + spacing[major] + reach);
+            let (enter, exit) = if step == 0.0 {
+                (0.0, limit)
+            } else {
+                let (a, b) = ((low - start) / step, (high - start) / step);
+                (a.min(b).max(0.0), a.max(b).min(limit))
+            };
+            if enter > limit {
+                break;
+            }
+            if enter > exit {
+                continue;
+            }
+            let a = from.component(minor) + delta.component(minor) * enter;
+            let b = from.component(minor) + delta.component(minor) * exit;
+            let side = half.component(minor);
+            let (near, far) = cells(minor, a.min(b) - side, a.max(b) + side);
+            for m in near..=far {
+                let (i, j) = if major == 0 { (slab, m) } else { (m, slab) };
+                for half_cell in 0..2 {
+                    let index = ((j * (self.columns - 1) + i) * 2 + half_cell) as u32;
+                    let corners = self.triangle(index);
+                    let bounds = Aabb::from_points(corners).expect("three corners");
+                    if tree::entry(bounds.expanded(half), from, delta, limit).is_some() {
+                        limit = limit.min(sink(index, corners));
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn for_triangles(&self, area: Aabb, sink: &mut TriangleSink<'_>) {

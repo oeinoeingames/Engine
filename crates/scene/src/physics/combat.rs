@@ -304,15 +304,7 @@ impl PhysicsWorld {
             let (shape, pose) = blade(hilt, tip, radius);
             let mut found: Vec<RayHit> = Vec::new();
             for id in self.overlap_shape(&shape, pose, filter) {
-                let only = |other: ColliderId, _: &super::Collider| other == id;
-                let near = self.closest_point(
-                    pose.position,
-                    f32::MAX,
-                    &QueryFilter {
-                        predicate: Some(&only),
-                        ..*filter
-                    },
-                );
+                let near = self.closest_on_collider(id, pose.position, f32::MAX, filter);
                 if let Some(near) = near {
                     found.push(RayHit {
                         distance: near.distance,
@@ -353,15 +345,10 @@ impl PhysicsWorld {
         let axis = direction.normalize_or(Vec3::X);
         let limit = libm::cosf(half_angle.clamp(0.0, core::f32::consts::PI));
         for id in self.overlap_shape(&Shape::sphere(range), Pose::at(origin), filter) {
-            let only = |other: ColliderId, _: &super::Collider| other == id;
-            let single = QueryFilter {
-                predicate: Some(&only),
-                ..*filter
-            };
             // The nearest points to the apex and to samples along the axis.
             for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
                 let probe = origin + axis * (range * part);
-                let Some(near) = self.closest_point(probe, range * 2.0, &single) else {
+                let Some(near) = self.closest_on_collider(id, probe, range * 2.0, filter) else {
                     continue;
                 };
                 let point = if near.inside { probe } else { near.position };
@@ -405,12 +392,7 @@ impl PhysicsWorld {
                 continue;
             };
             let body = collider.body();
-            let only = |other: ColliderId, _: &super::Collider| other == id;
-            let single = QueryFilter {
-                predicate: Some(&only),
-                ..*filter
-            };
-            let Some(near) = self.closest_point(center, radius, &single) else {
+            let Some(near) = self.closest_on_collider(id, center, radius, filter) else {
                 continue;
             };
             let distance = if near.inside { 0.0 } else { near.distance };

@@ -7,6 +7,7 @@ mod legacy;
 #[cfg(not(debug_assertions))]
 mod performance;
 mod queries;
+mod traversal;
 mod rolling;
 
 use crate::{Quat, Vec3};

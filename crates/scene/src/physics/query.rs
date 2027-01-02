@@ -39,6 +39,9 @@ pub struct PointHit {
     pub inside: bool,
 }
 
+/// `closest_point` searches up to this far by overlap alone.
+const NEARBY: f32 = 4.0;
+
 /// A caller-supplied condition on query candidates.
 pub type QueryPredicate<'a> = &'a dyn Fn(ColliderId, &Collider) -> bool;
 
@@ -112,24 +115,29 @@ pub(super) fn cast_collider(
         let other = contact::core_points(&collider.shape, collider.world, scratch);
         return gjk::cast(core, radius, scratch, other, delta, target);
     }
-    let start = Aabb::from_points(core.iter().copied())?.inflated(radius + target + 0.01);
-    let area = start.union(Aabb {
-        min: start.min + delta,
-        max: start.max + delta,
-    });
+    // The box around the core, moving through the shape's own space.
+    let pose = collider.world;
+    let local = Aabb::from_points(core.iter().map(|&p| pose.inverse_transform_point(p)))?
+        .inflated(radius + target + 0.01);
+    let segment = (
+        local.center(),
+        pose.rotation.inverse_rotate(delta),
+        local.size() * 0.5,
+    );
     let middle = core.iter().fold(Vec3::ZERO, |sum, &p| sum + p) / core.len() as f32;
     let mut best: Option<gjk::CastHit> = None;
-    contact::world_triangles(&collider.shape, collider.world, area, |_, corners, _| {
+    contact::local_segment(&collider.shape, segment, 1.0, &mut |_, triangle| {
+        let corners = triangle.map(|v| pose.transform_point(v));
         let [a, b, c] = corners;
         // Triangles collide from their front side only.
-        if (middle - a).dot((b - a).cross(c - a)) < 0.0 {
-            return;
-        }
-        if let Some(hit) = gjk::cast(core, radius, &corners, 0.0, delta, target) {
-            if best.is_none_or(|b| hit.t < b.t) {
-                best = Some(hit);
+        if (middle - a).dot((b - a).cross(c - a)) >= 0.0 {
+            if let Some(hit) = gjk::cast(core, radius, &corners, 0.0, delta, target) {
+                if best.is_none_or(|b| hit.t < b.t) {
+                    best = Some(hit);
+                }
             }
         }
+        best.map_or(1.0, |b| b.t)
     });
     best
 }
@@ -390,6 +398,27 @@ impl PhysicsWorld {
         found
     }
 
+    /// [`Self::closest_point`] for one known collider, without searching.
+    pub(super) fn closest_on_collider(
+        &self,
+        id: ColliderId,
+        point: Vec3,
+        max_distance: f32,
+        filter: &QueryFilter<'_>,
+    ) -> Option<PointHit> {
+        let c = self.collider(id).filter(|c| filter.accepts(id, c))?;
+        let (position, normal, inside) = closest_on(c, point)?;
+        let distance = (position - point).length();
+        (distance <= max_distance).then_some(PointHit {
+            collider: id,
+            body: c.body,
+            position,
+            normal,
+            distance,
+            inside,
+        })
+    }
+
     /// The nearest collider surface within `max_distance`.
     pub fn closest_point(
         &self,
@@ -401,25 +430,26 @@ impl PhysicsWorld {
             return None;
         }
         let reach = max_distance.min(1.0e18);
-        let area = Aabb::new(point, point).inflated(reach);
         let mut best: Option<PointHit> = None;
-        let mut ids = Vec::new();
-        self.tree.query(area, |index| ids.push(self.id_at(index)));
-        ids.sort_unstable();
-        for id in ids {
+        let mut consider = |index: u32, limit: f32| {
+            let id = self.id_at(index);
             let Some(c) = self.collider(id).filter(|c| filter.accepts(id, c)) else {
-                continue;
+                return limit;
             };
-            if (c.bounds.closest_point(point) - point).length() > best.map_or(reach, |b| b.distance)
-                && !c.bounds.contains(point)
+            if (c.bounds.closest_point(point) - point).length() > limit && !c.bounds.contains(point)
             {
-                continue;
+                return limit;
             }
             let Some((position, normal, inside)) = closest_on(c, point) else {
-                continue;
+                return limit;
             };
             let distance = (position - point).length();
-            if distance <= reach && best.is_none_or(|b| distance < b.distance) {
+            // Equal distances go to the lower handle.
+            if distance <= reach
+                && best.is_none_or(|b| {
+                    distance < b.distance || (distance == b.distance && id < b.collider)
+                })
+            {
                 best = Some(PointHit {
                     collider: id,
                     body: c.body,
@@ -428,7 +458,24 @@ impl PhysicsWorld {
                     distance,
                     inside,
                 });
+                return distance;
             }
+            limit
+        };
+        if reach <= NEARBY {
+            // A box overlap is cheaper than ordering the nodes by distance.
+            let mut found = Vec::new();
+            self.tree
+                .query(Aabb::new(point, point).inflated(reach), |index| {
+                    found.push(index);
+                });
+            let mut limit = reach;
+            for index in found {
+                limit = consider(index, limit);
+            }
+        } else {
+            // Nearest boxes first, so the search stops once nothing can be closer.
+            self.tree.nearest(point, reach, consider);
         }
         best
     }

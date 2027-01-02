@@ -138,6 +138,46 @@ impl Tree {
         }
     }
 
+    /// Visits leaves whose fat box is within `limit` of `point`, nearer
+    /// subtrees first. The callback returns the new limit.
+    pub fn nearest(&self, point: Vec3, limit: f32, mut visit: impl FnMut(u32, f32) -> f32) {
+        if self.root == NONE || !point.is_finite() {
+            return;
+        }
+        // Squared, which orders the same without a square root per box. A hair
+        // wider than the limit, so rounding cannot drop an equal distance.
+        let square = |limit: f32| limit * limit * 1.000_001;
+        let away = |index: u32| {
+            let bounds = self.nodes[index as usize].bounds;
+            let gap = bounds.closest_point(point) - point;
+            gap.dot(gap)
+        };
+        let mut limit = limit;
+        let mut within = square(limit);
+        let mut stack = Stack::new(self.root);
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index as usize];
+            if node.left == NONE {
+                if away(index) <= within {
+                    limit = limit.min(visit(node.data, limit));
+                    within = square(limit);
+                }
+                continue;
+            }
+            let (left, right) = (away(node.left), away(node.right));
+            let ordered = if left < right {
+                [(node.right, right), (node.left, left)]
+            } else {
+                [(node.left, left), (node.right, right)]
+            };
+            for (child, distance) in ordered {
+                if distance <= within {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn height(&self) -> i32 {
         if self.root == NONE {
@@ -325,6 +365,11 @@ impl Stack {
 }
 
 fn reaches(bounds: Aabb, from: Vec3, delta: Vec3, limit: f32) -> bool {
+    entry(bounds, from, delta, limit).is_some()
+}
+
+/// Where `from + delta * t` enters the box, for `t` in `0..=limit`.
+pub(crate) fn entry(bounds: Aabb, from: Vec3, delta: Vec3, limit: f32) -> Option<f32> {
     let mut entry = 0.0_f32;
     let mut exit = limit;
     for axis in 0..3 {
@@ -333,7 +378,7 @@ fn reaches(bounds: Aabb, from: Vec3, delta: Vec3, limit: f32) -> bool {
         let (min, max) = (bounds.min.component(axis), bounds.max.component(axis));
         if movement == 0.0 {
             if start < min || start > max {
-                return false;
+                return None;
             }
         } else {
             let near = (min - start) / movement;
@@ -342,5 +387,5 @@ fn reaches(bounds: Aabb, from: Vec3, delta: Vec3, limit: f32) -> bool {
             exit = exit.min(near.max(far));
         }
     }
-    entry <= exit
+    (entry <= exit).then_some(entry)
 }
