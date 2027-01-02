@@ -248,8 +248,10 @@ pub struct PhysicsWorld {
     pub gravity: Vec3,
     pub(super) colliders: Arena<Collider>,
     pub(super) bodies: Arena<RigidBody>,
-    /// Live collider slots in insertion order.
-    pub(super) order: Vec<u32>,
+    /// Collider slots in insertion order, each with its sequence number.
+    /// Removed ones stay as `NONE` until they are half of the list.
+    pub(super) order: Vec<(u64, u32)>,
+    pub(super) removed: usize,
     pub(super) next_order: u64,
     pub(super) tree: Tree,
     pub settings: SimulationSettings,
@@ -271,6 +273,7 @@ impl Default for PhysicsWorld {
             colliders: Arena::default(),
             bodies: Arena::default(),
             order: Vec::new(),
+            removed: 0,
             next_order: 0,
             tree: Tree::default(),
             settings: SimulationSettings::default(),
@@ -399,7 +402,7 @@ impl PhysicsWorld {
         if let Some(collider) = self.colliders.get_mut(id.slot()) {
             collider.proxy = proxy;
         }
-        self.order.push(id.slot().0);
+        self.order.push((self.next_order - 1, id.slot().0));
         id
     }
 
@@ -410,7 +413,17 @@ impl PhysicsWorld {
         };
         self.forget_collider(id);
         self.tree.remove(collider.proxy);
-        self.order.retain(|&index| index != id.slot().0);
+        if let Ok(at) = self
+            .order
+            .binary_search_by_key(&collider.order, |&(order, _)| order)
+        {
+            self.order[at].1 = NONE;
+            self.removed += 1;
+        }
+        if self.removed * 2 > self.order.len() {
+            self.order.retain(|&(_, index)| index != NONE);
+            self.removed = 0;
+        }
         self.wake_area(collider.bounds);
         if let Some(body) = collider.body {
             if let Some(owner) = self.bodies.get_mut(body.slot()) {
@@ -435,7 +448,7 @@ impl PhysicsWorld {
 
     /// Live colliders in insertion order.
     pub(super) fn ordered(&self) -> impl Iterator<Item = (ColliderId, &Collider)> + Clone {
-        self.order.iter().filter_map(|&index| {
+        self.order.iter().filter_map(|&(_, index)| {
             let collider = self.colliders.at(index)?;
             let id = ColliderId::from_slot((index, self.colliders.generation(index)));
             Some((id, collider))

@@ -13,6 +13,7 @@ use super::{
     contact::{self, Manifold, Scratch},
     query::{cast_collider, core_overlaps},
     solver::{ContactConstraint, Impulses, Islands, Softness, SolverBody},
+    tree,
     Aabb, BodyId, BodyKind, Collider, ColliderId, ColliderKind, ContactEvent, ContactPhase,
     OverlapEvent, PhysicsWorld, Pose, Shape, TriggerPhase,
 };
@@ -191,19 +192,8 @@ impl PhysicsWorld {
 
     fn find_contacts(&mut self, seconds: f32) -> Vec<Contact> {
         let pairs = self.candidate_pairs(seconds);
-        let previous = core::mem::take(&mut self.contacts);
-        // Pairs at rest keep their manifolds.
-        let mut result: Vec<Contact> = previous
-            .iter()
-            .filter(|contact| {
-                let (a, b, _) = contact.key;
-                match (self.collider(a), self.collider(b)) {
-                    (Some(a), Some(b)) => !self.is_active(a.body) && !self.is_active(b.body),
-                    _ => false,
-                }
-            })
-            .cloned()
-            .collect();
+        let mut previous = core::mem::take(&mut self.contacts);
+        let mut result: Vec<Contact> = Vec::new();
         let mut scratch = Scratch::default();
         let mut manifolds = Vec::new();
         for (a, b) in pairs {
@@ -213,6 +203,9 @@ impl PhysicsWorld {
             let margin =
                 self.settings.contact_margin + self.reach(ca, seconds) + self.reach(cb, seconds);
             if !ca.bounds.inflated(margin).overlaps(cb.bounds) {
+                continue;
+            }
+            if !self.closing(ca, cb, seconds) {
                 continue;
             }
             let first = previous.partition_point(|c| c.key < (a, b, 0));
@@ -259,8 +252,62 @@ impl PhysicsWorld {
                 });
             }
         }
-        result.sort_unstable_by_key(|c| c.key);
-        result
+        // Pairs at rest keep their manifolds, without being copied. Both lists
+        // are in key order, which the stable sort merges in one pass.
+        previous.retain(|contact| {
+            let (a, b, _) = contact.key;
+            match (self.collider(a), self.collider(b)) {
+                (Some(a), Some(b)) => !self.is_active(a.body) && !self.is_active(b.body),
+                _ => false,
+            }
+        });
+        if result.is_empty() {
+            return previous;
+        }
+        previous.append(&mut result);
+        previous.sort_by_key(|c| c.key);
+        previous
+    }
+
+    /// Whether the motion of two colliders can bring them together this step.
+    /// A reach alone is a distance in every direction, which gives fast bodies
+    /// contacts with everything around them, behind them included.
+    fn closing(&self, a: &Collider, b: &Collider, seconds: f32) -> bool {
+        // Turning, gravity and the margin can still close any side.
+        let spare = |c: &Collider| {
+            let Some(body) = c.body.and_then(|id| self.body(id)) else {
+                return 0.0;
+            };
+            if body.sleeping {
+                return 0.0;
+            }
+            let spin = body.angular_velocity.length() * c.bounds.size().length() * 0.5;
+            let fall = if body.is_dynamic() {
+                self.gravity.length() * body.desc.gravity_scale.abs() * seconds
+            } else {
+                0.0
+            };
+            (spin + fall) * seconds
+        };
+        let velocity = |c: &Collider| {
+            c.body
+                .and_then(|id| self.body(id))
+                .filter(|body| !body.sleeping)
+                .map_or(Vec3::ZERO, |body| body.velocity)
+        };
+        if !self.is_dynamic(a.body) || !self.is_dynamic(b.body) {
+            return true;
+        }
+        let travel = (velocity(a) - velocity(b)) * seconds;
+        let slack = self.settings.contact_margin + spare(a) + spare(b);
+        // Slow pairs are not worth narrowing down.
+        if travel.length() <= slack * 4.0 {
+            return true;
+        }
+        // The box of `a`, moving relative to `b`, against the box of `b`.
+        let half = a.bounds.size() * 0.5;
+        let target = b.bounds.expanded(half).inflated(slack);
+        tree::entry(target, a.bounds.center(), travel, 1.0).is_some()
     }
 
     /// A one-way surface only holds what arrives from its solid side.
