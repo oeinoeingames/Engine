@@ -502,6 +502,17 @@ impl SceneBuilder {
             }));
         }
         self.vertices.reserve(mesh.indices.len());
+        // Without per-triangle work every corner is a copy of a posed vertex.
+        if instance.normal_map.is_none() && !instance.mapped && !reverse {
+            let whole = mesh.indices.len() / 3 * 3;
+            let posed = &self.posed;
+            self.vertices.extend(
+                mesh.indices[..whole]
+                    .iter()
+                    .map(|&index| posed[index as usize]),
+            );
+            return;
+        }
         for indices in mesh.indices.as_chunks::<3>().0 {
             let mut order = indices.map(|index| index as usize);
             let mut triangle = if let Some(map) = instance.normal_map {

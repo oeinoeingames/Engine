@@ -466,14 +466,21 @@ impl PhysicsWorld {
             return false;
         };
         let before = collider.bounds;
+        // A trigger has no mass, and without a force volume it cannot push.
+        let trigger = collider.kind == ColliderKind::Trigger;
+        let inert = trigger && collider.volume.is_none();
         change(collider);
         collider.place(parent);
         let (proxy, after) = (collider.proxy, collider.bounds);
         self.tree.update(proxy, after, TREE_MARGIN, Vec3::ZERO);
-        self.wake_area(before);
-        self.wake_area(after);
+        if !inert {
+            self.wake_area(before);
+            self.wake_area(after);
+        }
         if let Some(body) = body {
-            self.update_mass(body);
+            if !trigger {
+                self.update_mass(body);
+            }
             self.wake(body);
         }
         true
