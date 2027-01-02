@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>tech-bench</title>
+<style>body{margin:0;background:#000}canvas{width:1280px;height:720px;display:block}</style>
+<canvas id="game"></canvas>
+<script type="module">
+import {start} from './relay.js';
+const mode = +new URLSearchParams(location.search).get('mode') || 0;
+window.lines = []; window.frames = []; window.gaps = []; window.failed = null;
+const raf = window.requestAnimationFrame.bind(window);
+let last = 0;
+window.requestAnimationFrame = cb => raf(t => {
+  if (last) window.gaps.push(t - last); last = t;
+  const a = performance.now(); cb(t); window.frames.push(performance.now() - a);
+});
+window.gl = {};
+for (const name of ['bufferData','bufferSubData','drawArrays','drawArraysInstanced','texImage2D','texSubImage2D','getError','clientWaitSync','finish','flush','readPixels']) {
+  const proto = WebGL2RenderingContext.prototype, real = proto[name];
+  proto[name] = function(...a) { const t = performance.now(); const r = real.apply(this, a);
+    const e = window.gl[name] ||= {n: 0, ms: 0, bytes: 0}; e.n++; e.ms += performance.now() - t;
+    if (a[1]?.byteLength) e.bytes += a[1].byteLength; return r; };
+}
+window.game = await start({canvas: document.getElementById('game'), wasm: './tech-bench.wasm', audioWorklet: false,
+  onError: e => { window.failed = String(e); },
+  imports: memory => ({bench: {mode: () => mode, report: (p, n) =>
+    window.lines.push(new TextDecoder().decode(new Uint8Array(memory().buffer, p, n).slice()))}})});
+</script>
